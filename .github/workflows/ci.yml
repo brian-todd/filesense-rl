@@ -36,5 +36,11 @@ jobs:
       - name: Type check
         run: uv run ty check
 
+      # Sandbox tests need Docker and a kernel with user xattrs on tmpfs (Linux >= 6.6).
+      - name: Build sandbox image
+        run: uv run filesense sandbox build --verbose
+
       - name: Test
         run: uv run pytest
+        env:
+          FILESENSE_REQUIRE_DOCKER: "1"  # a skipped Docker test is a CI failure
