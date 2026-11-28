@@ -11,12 +11,14 @@ COPY shim.c /src/shim.c
 RUN gcc -O2 -fPIC -shared -Wall -Wextra -Werror -o /libfilesense_shim.so /src/shim.c -ldl
 
 FROM ${BASE}
+# Setuid/setgid bits are stripped as defense in depth (no-new-privileges already blocks them).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3-minimal \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 1000 user \
  && useradd -u 1000 -g 1000 -d /home/user -M -s /bin/bash user \
- && mkdir -p /opt/filesense
+ && mkdir -p /opt/filesense \
+ && find / -xdev -perm /6000 -type f -exec chmod ug-s {} +
 COPY --from=build /libfilesense_shim.so /opt/filesense/libfilesense_shim.so
 COPY diskops.py helper.py /opt/filesense/
 ENV LANG=C.UTF-8 TZ=UTC

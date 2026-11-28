@@ -43,6 +43,15 @@ BASE_ENV = {
 }
 
 _HOST_GRACE_S = 15.0  # host-side backstop beyond the in-container timeout
+
+# Every command runs inside this wrapper: a hard timeout, then kill every remaining process
+# of the sandbox user (background jobs, setsid escapes, fork bombs) before the exec returns.
+# The kill is a bash builtin, so it works even when the pids limit is exhausted, and the
+# exec can't hang on a background process holding stdout open. kill(-1) skips the caller;
+# the second pass catches anything forked while the first was being delivered.
+_WRAPPER = (
+    'timeout -s KILL "$0" "$@"; rc=$?; kill -9 -1 2>/dev/null; kill -9 -1 2>/dev/null; exit $rc'
+)
 _INFRA_TIMEOUT_S = 120.0  # container start, materialize, scan
 
 
@@ -216,9 +225,9 @@ class DockerSandbox:
             HOME,
             *self._env_flags(shim),
             self.name,
-            "timeout",
-            "-s",
-            "KILL",
+            "bash",
+            "-c",
+            _WRAPPER,
             f"{timeout_s}s",
             *argv,
         ]
@@ -238,7 +247,8 @@ class DockerSandbox:
         duration = time.monotonic() - t0
         # timeout -s KILL exits 137; only call it a timeout if the deadline actually passed.
         timed_out = r.returncode == 137 and duration >= timeout_s
-        self._reap()
+        if r.returncode in (125, 126):  # docker exec itself failed (e.g. pids exhausted)
+            self._reap()
         return ExecResult(
             stdout=r.stdout,
             stderr=r.stderr,
@@ -248,8 +258,8 @@ class DockerSandbox:
         )
 
     def _reap(self) -> None:
-        """Kill every process the sandbox user still has (background jobs, setsid escapes,
-        fork bombs). If that can't even start, the container is unrecoverable."""
+        """Fallback cleanup when a command's exec failed to start: kill every process the
+        sandbox user has. If even that can't start, the container is unrecoverable."""
         for _ in range(3):
             r = _docker(
                 "exec", "-u", USER, self.name, "bash", "-c", "kill -9 -1 2>/dev/null; exit 0"
