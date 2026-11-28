@@ -1,0 +1,43 @@
+[project]
+name = "filesense-rl"
+version = "0.1.0"
+description = "Synthetic personal filesystems with hidden ground truth, for training small models to reason about files."
+readme = "README.md"
+authors = [
+    { name = "Brian Todd", email = "20519009+brian-todd@users.noreply.github.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "pydantic>=2",
+]
+
+[project.scripts]
+filesense = "filesense_rl.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py315"
+extend-exclude = ["PLAN.md"]  # design doc; keep its sketches as written
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT", "PTH"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+markers = ["slow: long-running tests"]
+
+[tool.ty.environment]
+python-version = "3.15"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.170.23",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+    "ty>=0.0.112",
+]
