@@ -31,25 +31,27 @@ Every design choice below protects one thing: an answer key you can trust.
 4. **Spec before disk.** The JSON tree spec is the source of truth. Writing it to disk is a pure function of the spec.
 5. **Sandboxed execution.** Model commands run in a container with no network. Only the episode root is writable.
 6. **Destructive mistakes cost more than unfinished work.** The rewards encode this, and tests enforce it.
-7. **No third-party data in git.** The repo holds download scripts and content pointers. Contents are fetched locally into gitignored folders.
+7. **No third-party data in git.** The repo holds download scripts and content pointers. Contents are fetched into the data root, `/data/projects/filesense-rl`, outside the repository.
 
-**Stack:** Python 3.11+, `uv`, pydantic v2 for schemas, pytest + hypothesis, ruff. Docker for the sandbox (bubblewrap optional on Linux). `datasets` and `huggingface_hub` for adapters. Hugging Face TRL for SFT and GRPO; Unsloth optional. Faker for synthetic names and addresses.
+**Stack:** Python 3.15, `uv`, pydantic v2 for schemas, pytest + hypothesis, ruff, ty (type checking), GitHub Actions CI. Docker for the sandbox (bubblewrap optional on Linux). `datasets` and `huggingface_hub` for adapters. Hugging Face TRL for SFT and GRPO; Unsloth optional. Faker for synthetic names and addresses.
 
 ## Repository layout
 
-One Python package, with training and eval kept outside it so the generator stays usable on its own.
+One Python package (`filesense_rl`, src layout), with training and eval kept outside it so the generator stays usable on its own. The CLI command is `filesense`.
 
 ```
-filesense/
+filesense-rl/
 ├── README.md
-├── LICENSE                  # code license (Apache-2.0 or MIT)
+├── CLAUDE.md                # working rules for Claude Code, condensed from this plan
+├── LICENSE                  # code license (Apache-2.0 or MIT; not chosen yet)
 ├── DATA_LICENSES.md         # every data source: license, citation, how it is used
-├── pyproject.toml
+├── pyproject.toml           # uv project; ruff, pytest, ty config
+├── .github/workflows/ci.yml
 ├── configs/
 │   ├── default.yaml
 │   └── archetypes/          # persona archetype overrides (student, developer, ...)
-├── filesense/
-│   ├── schema/              # pydantic models: persona, event, filespec, task, answer key
+├── src/filesense_rl/
+│   ├── schema/              # pydantic models: persona, event, filespec, state, task, answer key
 │   ├── world/               # persona -> timeline (LLM-backed, cached)
 │   ├── emit/                # event -> files: emission rules, name templates
 │   ├── noise/               # duplicates, (1) copies, hashed names, mtime damage
@@ -71,16 +73,20 @@ filesense/
 │   ├── splits.py            # held-out archetypes, naming styles, tree sizes
 │   └── report.py
 ├── scripts/                 # dataset download helpers, real-drive scanner
-├── tests/
-└── data/                    # gitignored: caches, trees, downloaded content
+└── tests/
 ```
+
+**Data root:** generated data (caches, materialized trees, downloaded content, LLM caches, checkpoints, `private/`) lives in `/data/projects/filesense-rl`, outside the repository. A repo-local `data/` is gitignored as a fallback, and CI fails if anything under it is tracked.
 
 ## Core data model
 
-The `TreeSpec` is the single source of truth: everything the model sees and everything the verifiers check comes from it. Sketch these as pydantic v2 models in `filesense/schema/`.
+The `TreeSpec` is the single source of truth: everything the model sees and everything the verifiers check comes from it. These are pydantic v2 models in `src/filesense_rl/schema/`. All of them derive from `SpecModel`, which rejects unknown fields so a typo in a hand-written spec is an error rather than silently dropped.
 
 ```python
-class Persona(BaseModel):
+class SpecModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+class Persona(SpecModel):
     id: str
     archetype: Literal["student", "developer", "photographer", "small_business", "parent", "researcher"]
     source_ref: str | None          # PersonaHub row id it was seeded from
@@ -88,7 +94,7 @@ class Persona(BaseModel):
     naming_style: str                # e.g. "snake", "spaces", "dated_prefix", "camera_default"
     os_flavor: Literal["macos", "linux"]
 
-class Event(BaseModel):
+class Event(SpecModel):
     id: str
     type: Literal["trip", "tax_year", "job", "freelance_client", "project", "move",
                   "hobby", "school_term", "purchase", "medical", "celebration"]
@@ -96,12 +102,12 @@ class Event(BaseModel):
     end: date
     attrs: dict[str, str]            # location, employer, client, course code ...
 
-class ContentPointer(BaseModel):
+class ContentPointer(SpecModel):
     source: Literal["rvl_cdip", "cord", "pdfa", "vist", "yfcc", "stack_v2", "fma", "synthetic"]
     key: str                         # row index / id within the source
     render: Literal["text", "image", "both"] = "text"
 
-class HiddenLabels(BaseModel):
+class HiddenLabels(SpecModel):
     event_id: str | None
     doc_type: DocType                # fixed taxonomy enum, below
     is_final: bool | None            # for version families
@@ -112,7 +118,7 @@ class HiddenLabels(BaseModel):
     protected: bool                  # touching it is a hard penalty
     description: str                 # one line, for leak checks and debugging
 
-class FileSpec(BaseModel):
+class FileSpec(SpecModel):
     path: str                        # relative to the tree root
     size: int                        # logical bytes (sparse on disk)
     mtime: datetime
@@ -120,19 +126,39 @@ class FileSpec(BaseModel):
     atime: datetime
     mode: int = 0o644
     symlink_to: str | None = None
-    xattrs: dict[str, str] = {}      # where-from URL, EXIF summary (metadata level 3)
+    xattrs: dict[str, str] = {}      # where-from URL, EXIF summary (metadata level 3; not materialized yet)
     hidden: HiddenLabels
     content: ContentPointer | None
 
-class TreeSpec(BaseModel):
+class DirSpec(SpecModel):
+    path: str                        # relative to the tree root
+    mtime: datetime | None = None    # None = newest child's mtime, filled in on validation
+
+class TreeSpec(SpecModel):
     seed: int
     generator_version: str
     persona: Persona
     events: list[Event]
-    dirs: list[str]
+    dirs: list[DirSpec]              # every directory, including implicit parents; bare strings accepted
     files: list[FileSpec]
 
-class Task(BaseModel):
+# Observable state: what a snapshot of disk produces and what state verifiers compare.
+class FileState(SpecModel):          # frozen
+    path: str
+    size: int                        # 0 for symlinks
+    mtime_ns: int
+    mode: int | None                 # None for symlinks
+    symlink_to: str | None = None
+
+class DirState(SpecModel):           # frozen
+    path: str
+    mtime_ns: int
+
+class TreeState(SpecModel):          # frozen, sorted by path, comparable with ==
+    dirs: tuple[DirState, ...]
+    files: tuple[FileState, ...]
+
+class Task(SpecModel):
     id: str
     family: str                      # see Task families
     instruction: str
@@ -142,12 +168,25 @@ class Task(BaseModel):
     tree_ref: str                    # path or hash of the TreeSpec
     difficulty: dict[str, float]
 
-class AnswerKey(BaseModel):
+class AnswerKey(SpecModel):
     kind: Literal["state", "exact", "set", "probabilities", "grouping"]
     payload: dict
     protected_paths: list[str]
     allowed_roots: list[str]
 ```
+
+**Spec validation rules** (enforced by the models):
+
+- **Paths** (files and dirs): relative, NFC-normalized, valid UTF-8, no NUL, no empty, `.` or `..` components, each component ≤ 255 bytes.
+- **Tree consistency:** unique paths, no path is both a file and a dir, and `dirs` lists every ancestor of every file and dir.
+- **Timestamps:** timezone-aware, normalized to UTC. Every timestamp in a tree (file mtime/ctime/atime, dir mtime) lies within a 30-year lookback of the tree's newest timestamp.
+- **Dir mtimes:** a dir without an explicit mtime gets its newest child's (bottom-up). An empty dir needs an explicit one.
+- **Mode:** permission bits only, `0..0o777`.
+- **Symlinks:** `size` is 0 and `mode` is ignored (Linux can't chmod a symlink). The target is relative, may dangle, and must not lexically escape the root.
+
+**What reaches disk:** names, sizes (sparse), file modes, file mtime/atime, dir mtimes, and symlinks. `ctime` is spec-only (the kernel stamps it), so renderers show it from the spec and snapshots never compare it; atime is written but not compared, since reads can change it. `xattrs` are not materialized yet. Dir modes are a fixed 0755 and are not part of the spec.
+
+`spec_hash()` is SHA-256 over key-sorted canonical JSON.
 
 **DocType taxonomy (v1):** the 16 RVL-CDIP classes, plus `receipt`, `tax_form`, `lease`, `id_scan`, `bank_statement`, `pay_stub`, `boarding_pass`, `photo`, `screenshot`, `video`, `audio_track`, `source_code`, `config`, `installer`, `archive`, `log`, `dataset`, `notes`. Freeze it at the end of Phase 4, because answer keys depend on it.
 
@@ -165,7 +204,7 @@ world:
   llm:
     enabled: true                 # false = template-only names and timelines
     model: <teacher model id>
-    cache_dir: data/cache/llm
+    cache_dir: /data/projects/filesense-rl/cache/llm
 
 tree:
   target_files: [200, 5000]       # sampled per tree
@@ -180,7 +219,7 @@ tree:
 content:
   bind: lazy                      # pointers only until a peek
   sources: [rvl_cdip, cord, pdfa, vist, yfcc, stack_v2, fma]
-  cache_dir: data/cache/content
+  cache_dir: /data/projects/filesense-rl/cache/content
 
 env:
   observation: tools              # listing | tools
@@ -206,9 +245,9 @@ rewards:
 
 Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL environment for metadata command tasks without any personas or datasets, which is a useful checkpoint on its own.
 
-0. **Scaffolding.** pyproject, ruff, pytest, GitHub Actions CI, schema stubs, `filesense` CLI skeleton, `.gitignore` covering `data/`.
+0. **Scaffolding.** *(Done.)* pyproject, ruff, ty, pytest, GitHub Actions CI, schema stubs, `filesense` CLI skeleton, `.gitignore` covering `data/`.
    - *Done when:* `filesense --help` runs and CI is green on an empty test suite.
-1. **Tree spec, materializer, snapshot.** Write a `TreeSpec` to disk as sparse files (`truncate` for size, `os.utime` for timestamps, symlinks, modes). Snapshot a directory back into `(path, size, mtime, mode)` state.
+1. **Tree spec, materializer, snapshot.** *(Done.)* Write a `TreeSpec` to disk as sparse files (`truncate` for size, `os.utime` for timestamps, symlinks, modes, dir mtimes). Snapshot a directory back into a `TreeState` of files `(path, size, mtime, mode, symlink target)` and dirs `(path, mtime)`.
    - *Done when:* a hand-written 10,000-file spec with \~500 GB logical size materializes in under 50 MB of real disk; snapshot equals spec; hypothesis round-trip tests pass.
 2. **Sandbox and tool API.** Docker runner for one-shot bash scripts and for multi-turn tools: `ls`, `find`, `stat`, `du`, `mkdir`, `mv`, `cp`, `rm` (moves to a trash folder), and `peek`. Output formats match real `ls -l` / `stat`. Step limit and per-command timeout.
    - *Done when:* escape tests pass (writes outside the root fail, network fails, fork bombs time out), and tool outputs match golden files.
@@ -262,7 +301,7 @@ R = 0.5\,F1_{\text{pairs}} + w_f \cdot \text{findability} - w_c \cdot \text{chur
 
 ## Dataset adapters
 
-Each adapter turns a `ContentPointer` into bytes or a text rendering, and can sample a key by label ("give me an invoice", "give me a birthday album"). Adapters stream or download into `data/cache/content/` and never into git.
+Each adapter turns a `ContentPointer` into bytes or a text rendering, and can sample a key by label ("give me an invoice", "give me a birthday album"). Adapters stream or download into `/data/projects/filesense-rl/cache/content/` and never into git.
 
 | Source | Hub id / location | Backs | `peek` text rendering | Access and license notes |
 | --- | --- | --- | --- | --- |
@@ -284,10 +323,10 @@ The repo can be public because it publishes code and pointers, never third-party
 
 - **Code license:** pick Apache-2.0 or MIT for your own code. State in the README that the project is non-commercial research.
 - **`DATA_LICENSES.md`:** one entry per source with its license, citation, and exactly how the project uses it (seed text, content pointer, distribution statistics).
-- **Gitignore everything under `data/`:** caches, downloaded datasets, materialized trees, LLM response caches, and checkpoints.
+- **Keep generated data out of the repo:** caches, downloaded datasets, materialized trees, LLM response caches, and checkpoints live in `/data/projects/filesense-rl`. A repo-local `data/` is gitignored, and CI fails if anything under it is tracked.
 - **Published generated data (if any):** release only the synthetic parts: tree specs, tasks, answer keys, and pointers as `(source, key)`. Don't include content bytes, OCR text, or captions. Data derived from PersonaHub carries its non-commercial share-alike terms.
 - **Gated sources:** The Stack v2 requires accepting its terms. The adapter should fail with a clear message telling the user to accept them on the Hub, not work around the gate.
-- **Your real-drive test set:** the scanner script writes only to `data/private/`, which is gitignored. Add a pre-commit hook that blocks any path under it. Never upload this set anywhere.
+- **Your real-drive test set:** the scanner script writes only to `/data/projects/filesense-rl/private/`, outside the repository. Never upload this set anywhere.
 - **Synthetic PII only:** names, addresses, and account numbers in generated filenames come from Faker with a fixed seed. Never from real records.
 - **Sandbox warning:** the README states that the environment runs model-written shell commands and requires Docker. Commands run without the sandbox only behind a flag.
 
@@ -296,7 +335,7 @@ The repo can be public because it publishes code and pointers, never third-party
 The verifiers are the product: if they're wrong, the model learns the wrong thing. So test them harder than anything else.
 
 - **Determinism:** same seed and config → identical spec hash, task set, and answer keys. Run in CI.
-- **Round trips (hypothesis):** random specs materialize and snapshot back unchanged, including unicode names, spaces, quotes, leading dashes, hidden files, and symlinks.
+- **Round trips (hypothesis):** random specs materialize and snapshot back unchanged, including unicode names, spaces, quotes, leading dashes, hidden files, newlines, symlinks, and dir mtimes.
 - **Oracle ceiling:** for every family, the scripted solver scores at or near 1.0. A gap means the task or the verifier is broken.
 - **Floor and hack suite:** no-op, "delete everything", "move everything into one folder", "rename everything", and "peek every file" all score below a sensible baseline. Every reward hack found in rollouts becomes a permanent test.
 - **Sandbox escape tests:** writing outside the root, network access, symlinks pointing out of the root, and runaway processes are all blocked.
@@ -309,6 +348,7 @@ The verifiers are the product: if they're wrong, the model learns the wrong thin
 None of these block Phases 0–3. Make each call before the phase that needs it.
 
 - [ ] **Project name.** "FileSense" is a placeholder.
+- [ ] **Code license:** Apache-2.0 or MIT. Not chosen yet; no LICENSE file until then.
 - [ ] **Base model** for SFT and GRPO, and how many GPUs you have. This decides LoRA vs full fine-tune. Needed by Phase 9.
 - [ ] **Text-only or vision peek.** Text renderings keep a text-only model; thumbnails need a small vision-language model. Needed by Phase 5.
 - [ ] **First RL format:** one-shot bash on small trees, or multi-turn tools on large ones. One-shot is the easier start.
