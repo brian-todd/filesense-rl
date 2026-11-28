@@ -1,0 +1,94 @@
+"""Hypothesis strategies for random, valid tree specs."""
+
+from __future__ import annotations
+
+import posixpath
+import unicodedata
+from datetime import UTC, datetime, timedelta, timezone
+
+from hypothesis import strategies as st
+
+from filesense_rl.schema import FileSpec, TreeSpec
+
+from .factories import AWKWARD_NAMES, labels, persona
+
+_ZONES = [UTC, timezone(timedelta(hours=-8)), timezone(timedelta(hours=5, minutes=30))]
+
+
+def _valid_name(name: str) -> bool:
+    return name not in (".", "..") and len(name.encode("utf-8")) <= 255
+
+
+random_names = (
+    st.text(
+        alphabet=st.characters(exclude_categories=("Cs",), exclude_characters="/\0"),
+        min_size=1,
+        max_size=40,
+    )
+    .map(lambda s: unicodedata.normalize("NFC", s))
+    .filter(_valid_name)
+)
+
+names = st.one_of(st.sampled_from(AWKWARD_NAMES), random_names)
+
+# Aware datetimes from 1970 to 2100 with microsecond precision, in several zones.
+timestamps = st.datetimes(
+    min_value=datetime(1970, 1, 2),
+    max_value=datetime(2100, 1, 1),
+    timezones=st.sampled_from(_ZONES),
+)
+
+
+def _join(parent: str, name: str) -> str:
+    return f"{parent}/{name}" if parent else name
+
+
+@st.composite
+def tree_specs(draw: st.DrawFn, max_dirs: int = 8, max_files: int = 20) -> TreeSpec:
+    used: set[str] = set()
+    dirs: list[str] = []
+    for _ in range(draw(st.integers(0, max_dirs))):
+        path = _join(draw(st.sampled_from(["", *dirs])), draw(names))
+        if path not in used:
+            used.add(path)
+            dirs.append(path)
+
+    files: list[FileSpec] = []
+    for _ in range(draw(st.integers(0, max_files))):
+        parent = draw(st.sampled_from(["", *dirs]))
+        path = _join(parent, draw(names))
+        if path in used:
+            continue
+        used.add(path)
+        mtime, ctime, atime = draw(timestamps), draw(timestamps), draw(timestamps)
+        if draw(st.booleans()):
+            # Symlink to an existing entry, or to a name that may not exist (dangling).
+            dest = draw(st.one_of(st.sampled_from(sorted(used)), names))
+            target: str | None = posixpath.relpath(dest, start=parent or ".")
+            size, mode = 0, 0o644
+        else:
+            target = None
+            size = draw(st.integers(0, 2**40))
+            mode = draw(st.integers(0, 0o777))
+        files.append(
+            FileSpec(
+                path=path,
+                size=size,
+                mtime=mtime,
+                ctime=ctime,
+                atime=atime,
+                mode=mode,
+                symlink_to=target,
+                hidden=labels(),
+                content=None,
+            )
+        )
+
+    return TreeSpec(
+        seed=draw(st.integers(0, 2**32)),
+        generator_version="hypothesis",
+        persona=persona(),
+        events=[],
+        dirs=dirs,
+        files=files,
+    )
