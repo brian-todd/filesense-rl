@@ -50,17 +50,47 @@ def cmd_scan(root: str) -> int:
 
 
 def quote(name: str) -> str:
-    """GNU 'shell-escape-always' quoting, as coreutils uses in diagnostics."""
-    if any(ord(c) < 32 or ord(c) == 127 for c in name):
-        parts = []
-        for c in name:
-            if ord(c) < 32 or ord(c) == 127:
-                esc = {"\n": "\\n", "\t": "\\t", "\r": "\\r"}.get(c, f"\\{ord(c):03o}")
-                parts.append(f"'$'{esc}''")
-            else:
-                parts.append("'\\''" if c == "'" else c)
-        return ("'" + "".join(parts) + "'").replace("''", "")
-    return "'" + name.replace("'", "'\\''") + "'"
+    """GNU 'shell-escape-always' quoting, as coreutils uses in diagnostics: printable runs
+    in single quotes, control characters as $'\\n' segments."""
+    escapes = {
+        "\a": "\\a",
+        "\b": "\\b",
+        "\t": "\\t",
+        "\n": "\\n",
+        "\v": "\\v",
+        "\f": "\\f",
+        "\r": "\\r",
+    }
+    controls = any(ord(c) < 32 or ord(c) == 127 for c in name)
+    if "'" in name and not controls and not any(c in name for c in '"$`\\!'):
+        return f'"{name}"'  # GNU prefers "it's" over 'it'\''s' when that's safe
+    out: list[str] = []
+    run: list[str] = []
+
+    def flush() -> None:
+        if run:
+            out.append("'" + "".join(run).replace("'", "'\\''") + "'")
+            run.clear()
+
+    ctl: list[str] = []  # consecutive control characters share one $'...' segment
+
+    def flush_ctl() -> None:
+        if ctl:
+            out.append("$'" + "".join(ctl) + "'")
+            ctl.clear()
+
+    for c in name:
+        if ord(c) < 32 or ord(c) == 127:
+            flush()
+            ctl.append(escapes.get(c, f"\\{ord(c):03o}"))
+        else:
+            flush_ctl()
+            run.append(c)
+    flush()
+    flush_ctl()
+    if not out or out[0].startswith("$"):
+        out.insert(0, "''")
+    return "".join(out)
 
 
 def _usage_error(msg: str) -> int:
