@@ -1,0 +1,22 @@
+# FileSense sandbox image. Built by `filesense sandbox build`; the tag is a hash of this
+# file, shim.c, helper.py, and fs/diskops.py, so any change produces a new image.
+# The base is pinned by digest: golden tool outputs depend on the exact coreutils version.
+ARG BASE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+FROM ${BASE} AS build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc libc6-dev \
+ && rm -rf /var/lib/apt/lists/*
+COPY shim.c /src/shim.c
+RUN gcc -O2 -fPIC -shared -Wall -Wextra -Werror -o /libfilesense_shim.so /src/shim.c -ldl
+
+FROM ${BASE}
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3-minimal \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -g 1000 user \
+ && useradd -u 1000 -g 1000 -d /home/user -M -s /bin/bash user \
+ && mkdir -p /opt/filesense
+COPY --from=build /libfilesense_shim.so /opt/filesense/libfilesense_shim.so
+COPY diskops.py helper.py /opt/filesense/
+ENV LANG=C.UTF-8 TZ=UTC
