@@ -315,7 +315,7 @@ Each adapter turns a `ContentPointer` into bytes or a text rendering, and can sa
 | [FMA](https://github.com/mdeff/fma) | `fma_metadata.zip` (+ Hub mirrors) | Music libraries | Artist, album, title, genre | Metadata CC BY 4.0; audio licensed per track |
 | [NL2SH](https://github.com/westenfelder/NL2SH) / [NL2Bash](https://huggingface.co/datasets/jiacheng-ye/nl2bash) | GitHub / `jiacheng-ye/nl2bash` | Optional SFT warm-up for shell syntax | n/a | Not used for rewards |
 
-Tree shape (file sizes, folder depth, files per folder) is calibrated against the published distributions in [Impressions (Agrawal et al., FAST '09)](https://www.usenix.org/conference/fast-09/generating-realistic-impressions-file-system-benchmarking) and the five-year file-system metadata study it builds on. Put the target ranges in `filesense/stats/` with a citation in the code.
+Tree shape (file sizes, folder depth, files per folder) is calibrated against the published distributions in [Impressions (Agrawal et al., FAST '09)](https://www.usenix.org/conference/fast-09/generating-realistic-impressions-file-system-benchmarking) and the five-year file-system metadata study it builds on. Put the target ranges in `src/filesense_rl/stats/` with a citation in the code.
 
 ## Licensing and public-repo hygiene
 
