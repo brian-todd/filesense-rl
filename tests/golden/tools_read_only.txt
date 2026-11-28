@@ -1,0 +1,153 @@
+$ ls
+Documents
+Downloads
+'Empty Folder'
+Pictures
+Projects
+locked.txt
+notes
+
+$ ls -la
+total 44
+drwxr-xr-x 8 user user 4096 Mar  1 12:00  .
+drwxr-xr-x 1 root root    8 Jan  1  2020  ..
+-rw------- 1 user user 9870 Mar  1 11:30  .bash_history
+drwxr-xr-x 3 user user 4096 Jan  1 12:00  .config
+drwxr-xr-x 3 user user 4096 Feb 28 11:43  Documents
+drwxr-xr-x 2 user user 4096 Mar  1 07:00  Downloads
+drwxr-xr-x 2 user user 4096 Dec  2 12:00 'Empty Folder'
+drwxr-xr-x 3 user user 4096 Oct  2 12:00  Pictures
+drwxr-xr-x 3 user user 4096 Feb 27 12:00  Projects
+-r-------- 1 user user   64 Jan 26  2023  locked.txt
+lrwxrwxrwx 1 user user   18 Feb 28 12:00  notes -> Documents/notes.md
+
+$ ls -l Documents/Taxes
+total 2044
+-rw-r--r-- 1 user user  245760 Feb 10 09:00 '2023 W-2.pdf'
+-rw-r--r-- 1 user user 1843201 Jan 16 12:00 'receipt (1).jpg'
+
+$ ls -lh Downloads
+total 1.3G
+-rw-r--r-- 1 user user    0 Jan 30 12:00 '-weird name'
+-rw-r--r-- 1 user user 3.3M Feb 21 12:00  IMG_0042.HEIC
+-rw-r--r-- 1 user user   17 Mar  1 07:00 'it'\''s a "test".txt'
+-rw-r--r-- 1 user user 1.3G Apr  1  2022  setup-2.3.1.dmg
+
+$ ls -R Pictures
+Pictures:
+'Lisbon 2023'
+
+'Pictures/Lisbon 2023':
+IMG_1001.jpg
+IMG_1002.jpg
+IMG_1003.jpg
+
+$ ls -la .config 'Empty Folder'
+.config:
+total 12
+drwxr-xr-x 3 user user 4096 Jan  1 12:00 .
+drwxr-xr-x 8 user user 4096 Mar  1 12:00 ..
+drwxr-xr-x 2 user user 4096 Jan  1 12:00 app
+
+'Empty Folder':
+total 8
+drwxr-xr-x 2 user user 4096 Dec  2 12:00 .
+drwxr-xr-x 8 user user 4096 Mar  1 12:00 ..
+
+$ ls -l notes locked.txt
+-r-------- 1 user user 64 Jan 26  2023 locked.txt
+lrwxrwxrwx 1 user user 18 Feb 28 12:00 notes -> Documents/notes.md
+
+$ find . -name '*.jpg'
+./Pictures/Lisbon 2023/IMG_1003.jpg
+./Pictures/Lisbon 2023/IMG_1002.jpg
+./Pictures/Lisbon 2023/IMG_1001.jpg
+./Documents/Taxes/receipt (1).jpg
+
+$ find . -type f -size +1M
+./Pictures/Lisbon 2023/IMG_1003.jpg
+./Pictures/Lisbon 2023/IMG_1002.jpg
+./Pictures/Lisbon 2023/IMG_1001.jpg
+./Downloads/IMG_0042.HEIC
+./Downloads/setup-2.3.1.dmg
+./Documents/Taxes/receipt (1).jpg
+
+$ find . -type f -mtime -7
+./.bash_history
+./Projects/site/deploy.sh
+./Projects/site/index.html
+./Downloads/it's a "test".txt
+./Documents/notes.md
+
+$ find Projects -type f -perm -u+x
+Projects/site/deploy.sh
+
+$ find . -empty
+./Empty Folder
+./Downloads/-weird name
+
+$ stat Documents/resume_final_v3.docx
+  File: Documents/resume_final_v3.docx
+  Size: 38912     	Blocks: 80         IO Block: 4096   regular file
+Device: <dev>	Inode: 14          Links: 1
+Access: (0600/-rw-------)  Uid: ( 1000/    user)   Gid: ( 1000/    user)
+Access: 2024-03-01 12:00:00.000000000 +0000
+Modify: 2023-08-14 12:00:00.000000000 +0000
+Change: 2024-03-01 12:00:00.000000000 +0000
+ Birth: 2023-08-14 12:00:00.000000000 +0000
+
+$ stat Pictures notes
+  File: Pictures
+  Size: 4096      	Blocks: 8          IO Block: 4096   directory
+Device: <dev>	Inode: 8           Links: 3
+Access: (0755/drwxr-xr-x)  Uid: ( 1000/    user)   Gid: ( 1000/    user)
+Access: 2023-10-02 12:00:00.000000000 +0000
+Modify: 2023-10-02 12:00:00.000000000 +0000
+Change: 2023-10-02 12:00:00.000000000 +0000
+ Birth: 2023-10-02 12:00:00.000000000 +0000
+  File: notes -> Documents/notes.md
+  Size: 18        	Blocks: 0          IO Block: 4096   symbolic link
+Device: <dev>	Inode: 28          Links: 1
+Access: (0777/lrwxrwxrwx)  Uid: ( 1000/    user)   Gid: ( 1000/    user)
+Access: 2024-03-01 12:00:00.000000000 +0000
+Modify: 2024-02-28 12:00:00.000000000 +0000
+Change: 2024-02-28 12:00:00.000000000 +0000
+ Birth: 2024-02-28 12:00:00.000000000 +0000
+
+$ stat -c '%n|%s|%y' Downloads/IMG_0042.HEIC -- 'Downloads/-weird name'
+Downloads/IMG_0042.HEIC|3407872|2024-02-21 12:00:00.000000000 +0000
+Downloads/-weird name|0|2024-01-30 12:00:00.000000000 +0000
+
+$ du -sh Documents Downloads Pictures
+2.1M	Documents
+1.3G	Downloads
+12M	Pictures
+
+$ du -ah Projects
+4.0K	Projects/site/deploy.sh
+8.0K	Projects/site/index.html
+16K	Projects/site
+20K	Projects
+
+$ peek Documents/resume_final_v3.docx
+[synthetic preview of Documents/resume_final_v3.docx]
+
+$ peek notes
+[synthetic preview of Documents/notes.md]
+
+$ peek Pictures
+peek: 'Pictures': Is a directory
+[exit 1]
+
+$ peek Downloads/IMG_0042.HEIC
+peek: 'Downloads/IMG_0042.HEIC': no preview available
+[exit 1]
+
+$ find . -delete
+find: -delete not allowed (find is read-only; use mv/cp/rm)
+[refused]
+
+$ ls missing
+ls: cannot access 'missing': No such file or directory
+[exit 2]
+

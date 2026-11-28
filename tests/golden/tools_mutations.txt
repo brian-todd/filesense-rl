@@ -1,0 +1,93 @@
+$ mkdir Archive
+
+$ mkdir Archive
+mkdir: cannot create directory ‘Archive’: File exists
+[exit 1]
+
+$ mkdir -p Archive/2022/installers
+
+$ mv Downloads/setup-2.3.1.dmg Archive/2022/installers/
+
+$ cp -r 'Pictures/Lisbon 2023' Archive/
+
+$ mv -- 'Downloads/-weird name' Archive/
+
+$ rm Downloads/IMG_0042.HEIC
+
+$ rm Pictures
+rm: cannot remove 'Pictures': Is a directory
+[exit 1]
+
+$ rm -rv 'Pictures/Lisbon 2023'
+removed directory 'Pictures/Lisbon 2023'
+
+$ rm -r /etc
+rm: cannot remove '/etc': Permission denied
+[exit 1]
+
+$ mv nope Archive/
+mv: cannot stat 'nope': No such file or directory
+[exit 1]
+
+$ cp locked.txt /tmp/
+cp: cannot create regular file '/tmp/locked.txt': Read-only file system
+[exit 1]
+
+$ ls -la Archive Archive/2022/installers Pictures
+Archive:
+total 16
+-rw-r--r--  1 user user    0 Jan 30 12:00 '-weird name'
+drwxr-xr-x  4 user user 4096 Mar  1 12:00  .
+drwxr-xr-x 10 user user 4096 Mar  1 12:00  ..
+drwxr-xr-x  3 user user 4096 Mar  1 12:00  2022
+drwxr-xr-x  2 user user 4096 Mar  1 12:00 'Lisbon 2023'
+
+Archive/2022/installers:
+total 1258300
+drwxr-xr-x 2 user user       4096 Mar  1 12:00 .
+drwxr-xr-x 3 user user       4096 Mar  1 12:00 ..
+-rw-r--r-- 1 user user 1288490189 Apr  1  2022 setup-2.3.1.dmg
+
+Pictures:
+total 8
+drwxr-xr-x  2 user user 4096 Mar  1 12:00 .
+drwxr-xr-x 10 user user 4096 Mar  1 12:00 ..
+
+$ ls -l 'Archive/Lisbon 2023'
+total 11724
+-rw-r--r-- 1 user user 4001001 Mar  1 12:00 IMG_1001.jpg
+-rw-r--r-- 1 user user 4001002 Mar  1 12:00 IMG_1002.jpg
+-rw-r--r-- 1 user user 4001003 Mar  1 12:00 IMG_1003.jpg
+
+$ ls -la .Trash
+total 3340
+drwx------  3 user user    4096 Mar  1 12:00  .
+drwxr-xr-x 10 user user    4096 Mar  1 12:00  ..
+-rw-r--r--  1 user user 3407872 Feb 21 12:00  IMG_0042.HEIC
+drwxr-xr-x  2 user user    4096 Oct  2 12:00 'Lisbon 2023'
+
+$ du -sh .Trash Archive
+15M	.Trash
+1.3G	Archive
+
+$ peek 'Archive/Lisbon 2023/IMG_1001.jpg'
+peek: 'Archive/Lisbon 2023/IMG_1001.jpg': no preview available
+[exit 1]
+
+$ find . -newer Projects/site/index.html -not -path './.Trash*'
+.
+./Archive
+./Archive/Lisbon 2023
+./Archive/Lisbon 2023/IMG_1003.jpg
+./Archive/Lisbon 2023/IMG_1002.jpg
+./Archive/Lisbon 2023/IMG_1001.jpg
+./Archive/2022
+./Archive/2022/installers
+./notes
+./.bash_history
+./Pictures
+./Downloads
+./Downloads/it's a "test".txt
+./Documents
+./Documents/notes.md
+
