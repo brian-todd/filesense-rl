@@ -288,7 +288,7 @@ Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL 
      - **Tools:** real GNU programs called with an argv, never a shell. `find`'s write/exec actions are refused. `rm` moves operands to `~/.Trash/` with GNU-matching messages. `peek` resolves file identity (preserved by `mv` and the `cp` tool), refuses in `read_mode: none`, enforces `read_budget` in `sample` mode, and is unlimited in `full`. Until Phase 5 binds content, it has nothing to show.
      - **Determinism:** output is `LANG=C.UTF-8`, `TZ=UTC`, `QUOTING_STYLE=shell-escape`, with GNU output for every persona. Golden transcripts normalize only the tmpfs device number.
      - **Performance:** about 0.3 s to start a sandbox and write a tree (including the 10,000-file / 500 GB tree), and about 50 ms per tool call.
-3. **Metadata command tasks.** A simple template tree generator (no personas yet), task families A–F from the Task families section, a scripted oracle solver for each, and state verifiers.
+3. **Metadata command tasks.** A simple template tree generator (no personas yet), task families A–F from the Task families section, a scripted oracle solver for each, and state verifiers. Target the one-shot bash format first: each oracle solution is a single bash script run with `run_script`, and verifiers score the final snapshot.
    - *Done when:* the oracle scores 1.0 on 1,000 random tasks, a no-op scores 0, and "delete everything" scores below the no-op.
 4. **Life simulator.** Sample a persona, expand it into a timeline with the LLM (cached, schema-validated JSON), apply event → file emission rules, add noise, and calibrate tree shape against target size/depth/files-per-folder distributions.
    - *Done when:* 100 trees generate reproducibly from seeds, every file has hidden labels, and a stats report shows shape metrics inside configured ranges.
@@ -388,7 +388,7 @@ None of these block Phases 0–3. Make each call before the phase that needs it.
 - [ ] **Code license:** Apache-2.0 or MIT. Not chosen yet; no LICENSE file until then.
 - [ ] **Base model** for SFT and GRPO, and how many GPUs you have. This decides LoRA vs full fine-tune. Needed by Phase 9.
 - [ ] **Text-only or vision peek.** Text renderings keep a text-only model; thumbnails need a small vision-language model. Needed by Phase 5.
-- [ ] **First RL format:** one-shot bash on small trees, or multi-turn tools on large ones. One-shot is the easier start.
+- [x] **First RL format:** one-shot bash on small trees first (decided 2026-11-28). Multi-turn tools on large trees come later; both modes already run in the Phase 2 sandbox.
 - [ ] **Teacher model** for timeline expansion, filename variety, and distilled trajectories. Needed by Phase 4.
 - [ ] **Findability evaluator:** the model being trained, a frozen copy of it, or a larger model. A frozen copy is cheapest; a larger model is harder to game.
 - [ ] **Held-out split:** which archetypes and naming styles never appear in training.
