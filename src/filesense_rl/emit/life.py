@@ -6,6 +6,8 @@ keys, desktop clutter) have no event. Labels that Phase 3 tasks rely on follow t
 same visible clues as the template generator: protected = .ssh/ and .git/; deletable =
 caches, temp and lock files, partial downloads, __pycache__, and "name (1)" copies.
 
+Noise (noise/apply.py) then renames, re-dates, and duplicates some user files.
+
 Tidiness decides placement: a tidy persona files an event's documents under a home
 such as Documents/Taxes/2024/; a messy one leaves them in Downloads, Desktop, or the
 Documents root.
@@ -25,6 +27,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from filesense_rl.emit.template import KB, MB, TreeBuilder
+from filesense_rl.noise.apply import apply_noise
 from filesense_rl.schema import DocType, Event, Persona, TreeSpec
 from filesense_rl.schema.config import GenConfig, TreeConfig
 from filesense_rl.world.names import RECIPES, NameBank, clean
@@ -720,6 +723,7 @@ def _draw(seed: int, cfg: GenConfig, adjust: int) -> tuple[LifeBuilder, Persona]
         if k > 0:
             getattr(b, f"on_{ev.type}")(ev, k)
     b.background(background)
+    apply_noise(random.Random(f"life-noise:{seed}"), b, persona.tidiness, cfg.tree.noise)
     return b, persona
 
 

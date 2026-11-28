@@ -215,6 +215,10 @@ class TreeBuilder:
         self._parents.update(parents)
         return True
 
+    def taken(self, path: str) -> bool:
+        """True if a file exists at `path` or `path` is a folder some file sits under."""
+        return path in self.files or path in self._parents
+
     def add_named(
         self, folder: str, words: str, ext: str, mtime: datetime, doc_type: DocType, **kw: Any
     ) -> str | None:
