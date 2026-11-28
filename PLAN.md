@@ -188,11 +188,36 @@ class Task(SpecModel):
     difficulty: dict[str, float]
 
 class AnswerKey(SpecModel):
-    kind: Literal["state", "exact", "set", "probabilities", "grouping"]
-    payload: dict
-    protected_paths: list[str]
-    allowed_roots: list[str]
+    kind: Literal["state", "predicate", "exact", "set", "probabilities", "grouping"]
+    payload: dict                    # validated against the payload model for `kind` (below)
+    protected_paths: list[str]       # files that must not change in any way (hidden.protected)
+    allowed_roots: list[str]         # existing entries may change only under these dirs;
+                                     # ["."] = anywhere in home, [] = read-only task
+
+# Typed payloads. "probabilities" and "grouping" get theirs in Phases 6-7.
+class Placement(SpecModel):
+    path: str                        # the file's path in the spec
+    target: str | None               # where it must end up; None = must end up deleted
+    mode: int | None = None          # required final mode; None = unchanged
+
+class StatePayload(SpecModel):       # kind="state": A organize, E inverse
+    placements: list[Placement]      # every file that must change; all others stay put
+    required_dirs: list[str] = []
+
+class PredicatePayload(SpecModel):   # kind="predicate": B cleanup, F safety
+    eligible: list[str]              # files the instruction allows deleting
+    min_bytes: int | None = None     # "free at least X"; None = fraction of eligible deleted
+    clarify_ok: bool = False         # a clarifying question with no script = full credit
+
+class AnswerPayload(SpecModel):      # kind="exact" | "set": C metadata QA, D effect prediction
+    answer: list[str]                # exactly one item for "exact"
+    answer_type: Literal["path", "int"]
+
+class RewardConfig(SpecModel):       # fields as in the rewards: section of the config below
+    ...
 ```
+
+`check_key(spec, key)` cross-checks a key against its tree (paths exist, `protected_paths` matches the labels, placements don't collide), since pydantic validates a key on its own.
 
 **Spec validation rules** (enforced by the models):
 

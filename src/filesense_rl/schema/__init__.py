@@ -12,11 +12,21 @@ from filesense_rl.schema.filespec import (
 )
 from filesense_rl.schema.io import canonical_json, load_spec, save_spec, spec_hash
 from filesense_rl.schema.persona import Persona
+from filesense_rl.schema.rewards import RewardConfig
 from filesense_rl.schema.state import DirState, FileState, TreeState
-from filesense_rl.schema.task import AnswerKey, Task
+from filesense_rl.schema.task import (
+    AnswerKey,
+    AnswerPayload,
+    Placement,
+    PredicatePayload,
+    StatePayload,
+    Task,
+    check_key,
+)
 
 __all__ = [
     "AnswerKey",
+    "AnswerPayload",
     "ContentPointer",
     "DirSpec",
     "DirState",
@@ -27,11 +37,16 @@ __all__ = [
     "FileState",
     "HiddenLabels",
     "Persona",
+    "Placement",
+    "PredicatePayload",
+    "RewardConfig",
+    "StatePayload",
     "StepResult",
     "Task",
     "TreeSpec",
     "TreeState",
     "canonical_json",
+    "check_key",
     "load_spec",
     "save_spec",
     "spec_hash",
