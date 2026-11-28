@@ -49,3 +49,9 @@ def test_materialize_command(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     # A second run into the now non-empty root is refused, not merged.
     assert main(["materialize", str(spec_path), str(out)]) == 1
     assert "not empty" in capsys.readouterr().err
+
+
+def test_sandbox_build(sandbox_image: str, capsys: pytest.CaptureFixture[str]) -> None:
+    # (`sandbox gc` isn't exercised here: it would kill any live sandbox on the machine.)
+    assert main(["sandbox", "build"]) == 0
+    assert capsys.readouterr().out.strip() == sandbox_image

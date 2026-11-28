@@ -16,7 +16,7 @@ _PENDING: dict[str, tuple[str, int]] = {
     "sft": ("Render SFT trajectories.", 8),
     "eval": ("Run the eval harness.", 9),
 }
-_ORDER = ["gen", "materialize", "tasks", "sft", "eval"]
+_ORDER = ["gen", "materialize", "sandbox", "tasks", "sft", "eval"]
 
 
 def _cmd_materialize(args: argparse.Namespace) -> int:
@@ -37,6 +37,21 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         f"materialized {len(spec.files)} files, {len(spec.dirs)} dirs into {root}\n"
         f"spec {spec_hash(spec)[:16]}  logical {logical:,} B  real {disk_usage(root):,} B"
     )
+    return 0
+
+
+def _cmd_sandbox(args: argparse.Namespace) -> int:
+    from filesense_rl.env.docker import gc_containers
+    from filesense_rl.env.image import build_image, docker_available
+
+    if not docker_available():
+        print("filesense sandbox: Docker is not available", file=sys.stderr)
+        return 1
+    if args.action == "build":
+        print(build_image(quiet=not args.verbose))
+    else:
+        removed = gc_containers()
+        print(f"removed {len(removed)} sandbox container(s)")
     return 0
 
 
@@ -61,6 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
                 help="skip snapshotting the result and comparing it to the spec",
             )
             p.set_defaults(func=_cmd_materialize)
+        elif name == "sandbox":
+            help_text = "Build the sandbox image or remove leftover sandbox containers."
+            p = sub.add_parser(name, help=help_text, description=help_text)
+            p.add_argument("action", choices=["build", "gc"])
+            p.add_argument("-v", "--verbose", action="store_true", help="show docker output")
+            p.set_defaults(func=_cmd_sandbox)
         else:
             help_text = _PENDING[name][0]
             sub.add_parser(name, help=help_text, description=help_text)
