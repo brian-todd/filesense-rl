@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import posixpath
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
@@ -15,6 +15,8 @@ from filesense_rl.schema.paths import ancestors, check_rel_path, check_symlink_t
 from filesense_rl.schema.persona import Persona
 
 MAX_MODE = 0o777
+# Every timestamp in a tree lies within this window of the tree's newest timestamp.
+MAX_LOOKBACK = timedelta(days=30 * 365 + 8)  # 30 years, counting leap days
 
 
 def _aware_utc(v: datetime) -> datetime:
@@ -148,7 +150,18 @@ class TreeSpec(SpecModel):
                 if parent not in dirs:
                     raise ValueError(f"parent dir {parent!r} of {path!r} is missing from dirs")
         self._fill_dir_mtimes()
+        self._check_lookback()
         return self
+
+    def _check_lookback(self) -> None:
+        stamps = [d.mtime for d in self.dirs if d.mtime is not None]
+        for f in self.files:
+            stamps += (f.mtime, f.ctime, f.atime)
+        if stamps and max(stamps) - min(stamps) > MAX_LOOKBACK:
+            raise ValueError(
+                f"timestamps span {min(stamps).isoformat()} .. {max(stamps).isoformat()}, "
+                f"more than the {MAX_LOOKBACK.days}-day (30-year) lookback"
+            )
 
     def _fill_dir_mtimes(self) -> None:
         """Give every dir without an explicit mtime its newest child's mtime (bottom-up)."""

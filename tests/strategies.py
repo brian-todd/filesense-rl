@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from hypothesis import strategies as st
 
 from filesense_rl.schema import DirSpec, FileSpec, TreeSpec
+from filesense_rl.schema.filespec import MAX_LOOKBACK
 
 from .factories import AWKWARD_NAMES, labels, persona
 
@@ -31,12 +32,20 @@ random_names = (
 
 names = st.one_of(st.sampled_from(AWKWARD_NAMES), random_names)
 
-# Aware datetimes from 1970 to 2100 with microsecond precision, in several zones.
-timestamps = st.datetimes(
-    min_value=datetime(1970, 1, 2),
-    max_value=datetime(2100, 1, 1),
-    timezones=st.sampled_from(_ZONES),
-)
+# Trees are anchored at a "newest" moment between 2000 and 2100.
+anchors = st.datetimes(min_value=datetime(2000, 1, 1), max_value=datetime(2100, 1, 1))
+
+
+def timestamps_before(anchor: datetime) -> st.SearchStrategy[datetime]:
+    """Aware microsecond-precision datetimes in several zones, inside the 30-year lookback.
+
+    The bounds are naive (local to the drawn zone), so a day of margin absorbs UTC offsets.
+    """
+    return st.datetimes(
+        min_value=anchor - MAX_LOOKBACK + timedelta(days=1),
+        max_value=anchor,
+        timezones=st.sampled_from(_ZONES),
+    )
 
 
 def _join(parent: str, name: str) -> str:
@@ -45,6 +54,7 @@ def _join(parent: str, name: str) -> str:
 
 @st.composite
 def tree_specs(draw: st.DrawFn, max_dirs: int = 8, max_files: int = 20) -> TreeSpec:
+    timestamps = timestamps_before(draw(anchors))
     used: set[str] = set()
     dirs: list[str] = []
     for _ in range(draw(st.integers(0, max_dirs))):

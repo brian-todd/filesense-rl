@@ -1,10 +1,12 @@
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from filesense_rl.schema import DirSpec, TreeSpec, load_spec, save_spec, spec_hash
+from filesense_rl.schema.filespec import MAX_LOOKBACK
 
 from .factories import AWKWARD_NAMES, T0, file, tree
 
@@ -190,3 +192,15 @@ def test_dirs_accept_bare_strings_and_fill_mtimes_once() -> None:
 def test_dir_mtime_must_be_aware() -> None:
     with pytest.raises(ValidationError, match="timezone-aware"):
         DirSpec(path="a", mtime=datetime(2024, 1, 1))
+
+
+def test_timestamps_must_fit_30_year_lookback() -> None:
+    edge = T0 - MAX_LOOKBACK
+    tree([file("new", mtime=T0), file("old", mtime=edge, atime=edge, ctime=edge)])
+    too_old = edge - timedelta(microseconds=1)
+    for field in ("mtime", "ctime", "atime"):
+        overrides: dict[str, Any] = {field: too_old}
+        with pytest.raises(ValidationError, match="30-year"):
+            tree([file("new", mtime=T0), file("old", **overrides)])
+    with pytest.raises(ValidationError, match="30-year"):
+        tree([file("d/f", mtime=T0)], dirs=[DirSpec(path="d", mtime=too_old)])
