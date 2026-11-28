@@ -11,7 +11,6 @@ from filesense_rl import __version__
 
 # Subcommands not built yet, mapped to the PLAN.md phase that delivers them.
 _PENDING: dict[str, tuple[str, int]] = {
-    "gen": ("Generate a TreeSpec from a config and seed.", 4),
     "sft": ("Render SFT trajectories.", 8),
     "eval": ("Run the eval harness.", 9),
 }
@@ -45,6 +44,49 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         f"spec {spec_hash(spec)[:16]}  logical {logical:,} B  real {disk_usage(root):,} B"
     )
     return 0
+
+
+def _cmd_gen(args: argparse.Namespace) -> int:
+    import json
+
+    from filesense_rl.emit.life import GENERATOR_VERSION, PRESETS, life_tree
+    from filesense_rl.schema import save_spec, spec_hash
+    from filesense_rl.stats.shape import problems, report, shape
+
+    out: Path | None = args.out
+    if out is not None and out.exists() and any(out.iterdir()):
+        print(f"filesense gen: output directory is not empty: {out}", file=sys.stderr)
+        return 1
+    cfg = PRESETS[args.size]
+    trees = [life_tree(args.seed + i, cfg) for i in range(args.n)]
+    if out is not None:
+        (out / "trees").mkdir(parents=True, exist_ok=True)
+        index = []
+        for t in trees:
+            h = spec_hash(t)
+            save_spec(t, out / "trees" / f"{h}.json")
+            index.append({"seed": t.seed, "hash": h})
+        manifest = {
+            "generator_version": GENERATOR_VERSION,
+            "size": args.size,
+            "config": cfg.model_dump(mode="json"),
+            "trees": index,
+        }
+        text = json.dumps(manifest, sort_keys=True, indent=1, ensure_ascii=False)
+        (out / "manifest.json").write_text(text + "\n", encoding="utf-8")
+    files = sum(len(t.files) for t in trees)
+    where = f" into {out}" if out is not None else ""
+    print(f"generated {len(trees)} {args.size} trees ({files:,} files){where}")
+    if not args.report:
+        return 0
+    shapes = [shape(t) for t in trees]
+    print(report(shapes, cfg.tree))
+    bad = [
+        (t.seed, why) for t, s in zip(trees, shapes, strict=True) if (why := problems(s, cfg.tree))
+    ]
+    for seed, why in bad[:10]:
+        print(f"seed {seed}: {'; '.join(why)}", file=sys.stderr)
+    return 1 if bad else 0
 
 
 def _cmd_sandbox(args: argparse.Namespace) -> int:
@@ -122,7 +164,20 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
     for name in _ORDER:
-        if name == "materialize":
+        if name == "gen":
+            help_text = "Generate life-simulator trees (TreeSpecs) from consecutive seeds."
+            p = sub.add_parser(name, help=help_text, description=help_text)
+            p.add_argument("--seed", type=int, default=0, help="first seed (default 0)")
+            p.add_argument("--n", type=_count, default=1, help="number of trees (default 1)")
+            p.add_argument("--size", choices=["small", "full"], default="full")
+            p.add_argument("--out", type=Path, help="write trees/<hash>.json and a manifest here")
+            p.add_argument(
+                "--report",
+                action="store_true",
+                help="print shape metrics; exit 1 if any tree is out of range",
+            )
+            p.set_defaults(func=_cmd_gen)
+        elif name == "materialize":
             help_text = "Write a TreeSpec to disk as sparse files."
             p = sub.add_parser(name, help=help_text, description=help_text)
             p.add_argument("spec", type=Path, help="TreeSpec JSON file")

@@ -36,6 +36,24 @@ def test_pending_command_reports_phase(capsys: pytest.CaptureFixture[str]) -> No
     assert "phase 8" in capsys.readouterr().err
 
 
+def test_gen_writes_trees_and_reports(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from filesense_rl.emit.life import PRESETS, life_tree
+    from filesense_rl.schema import load_spec, spec_hash
+
+    out = tmp_path / "trees"
+    args = ["gen", "--seed", "4", "--n", "3", "--size", "small", "--out", str(out), "--report"]
+    assert main(args) == 0
+    report = capsys.readouterr().out
+    assert "generated 3 small trees" in report
+    assert "median_size" in report
+    for seed in (4, 5, 6):
+        spec = life_tree(seed, PRESETS["small"])
+        assert load_spec(out / "trees" / f"{spec_hash(spec)}.json") == spec
+    assert '"size": "small"' in (out / "manifest.json").read_text()
+    assert main(args) == 1  # refuses a non-empty output directory
+    assert "not empty" in capsys.readouterr().err
+
+
 def test_materialize_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     spec = tree([file("d/-x y.txt", 10**9), file("l", symlink_to="d")], dirs=["d"])
     spec_path = tmp_path / "spec.json"
