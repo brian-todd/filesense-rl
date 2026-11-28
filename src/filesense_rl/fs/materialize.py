@@ -2,7 +2,7 @@
 
 Files are sparse: each is created empty and truncated to its logical size, so a tree with
 hundreds of gigabytes of logical data uses almost no real disk. Only names, sizes, modes,
-timestamps, and symlinks are written; file contents are bound later, through `peek`.
+timestamps (file and dir), and symlinks are written; file contents are bound later, through `peek`.
 
 `ctime` cannot be set (the kernel stamps it) and `xattrs` are not written yet.
 """
@@ -38,7 +38,7 @@ def materialize(spec: TreeSpec, root: str | Path) -> Path:
     base = os.fspath(root)
 
     # A path sorts after every one of its prefixes, so parents are created before children.
-    for d in sorted(spec.dirs):
+    for d in sorted(d.path for d in spec.dirs):
         p = os.path.join(base, d)
         os.mkdir(p)
         os.chmod(p, DIR_MODE)  # independent of umask
@@ -66,5 +66,12 @@ def materialize(spec: TreeSpec, root: str | Path) -> Path:
         p = os.path.join(base, f.path)
         os.symlink(f.symlink_to, p)
         os.utime(p, ns=_times(f), follow_symlinks=False)
+
+    # Dir mtimes last: creating entries inside a dir bumps its mtime.
+    # Setting a dir's times doesn't touch its parent, so order doesn't matter here.
+    for d in spec.dirs:
+        assert d.mtime is not None  # TreeSpec validation fills every dir mtime
+        t = to_ns(d.mtime)
+        os.utime(os.path.join(base, d.path), ns=(t, t))
 
     return root

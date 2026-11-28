@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from filesense_rl.schema import DocType, FileSpec, HiddenLabels, Persona, TreeSpec
+from filesense_rl.schema import DirSpec, DocType, FileSpec, HiddenLabels, Persona, TreeSpec
 
 T0 = datetime(2024, 3, 1, 12, 0, 0, tzinfo=UTC)
 
@@ -71,12 +72,15 @@ def persona() -> Persona:
     )
 
 
-def tree(files: list[FileSpec], dirs: list[str] | None = None, seed: int = 0) -> TreeSpec:
+def tree(
+    files: list[FileSpec], dirs: Sequence[str | DirSpec] | None = None, seed: int = 0
+) -> TreeSpec:
+    """Build a spec; bare-string dirs get their mtime derived from their children."""
     return TreeSpec(
         seed=seed,
         generator_version="test",
         persona=persona(),
         events=[],
-        dirs=dirs if dirs is not None else [],
+        dirs=[DirSpec(path=d) if isinstance(d, str) else d for d in dirs or []],
         files=files,
     )

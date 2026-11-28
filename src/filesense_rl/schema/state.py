@@ -19,10 +19,19 @@ class FileState(SpecModel):
     symlink_to: str | None = None
 
 
+class DirState(SpecModel):
+    """What the filesystem records about one directory."""
+
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    mtime_ns: int
+
+
 class TreeState(SpecModel):
     """Canonical (sorted) state of a tree: directly comparable with `==`."""
 
     model_config = ConfigDict(frozen=True)
 
-    dirs: tuple[str, ...]
+    dirs: tuple[DirState, ...]
     files: tuple[FileState, ...]

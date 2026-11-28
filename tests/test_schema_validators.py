@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from filesense_rl.schema import load_spec, save_spec, spec_hash
+from filesense_rl.schema import DirSpec, TreeSpec, load_spec, save_spec, spec_hash
 
 from .factories import AWKWARD_NAMES, T0, file, tree
 
@@ -147,3 +147,46 @@ def test_save_load_round_trip(tmp_path: Path) -> None:
     loaded = load_spec(out)
     assert loaded == spec
     assert spec_hash(loaded) == spec_hash(spec)
+
+
+def test_dir_mtime_derived_from_newest_child() -> None:
+    older, newer, newest = T0 - timedelta(days=30), T0 - timedelta(days=1), T0
+    spec = tree(
+        [
+            file("a/old.txt", mtime=older),
+            file("a/b/c/deep.txt", mtime=newest),  # propagates up through b/c and b
+            file("x/link", symlink_to="../a", mtime=newer),
+        ],
+        dirs=["a", "a/b", "a/b/c", "x"],
+    )
+    mtimes = {d.path: d.mtime for d in spec.dirs}
+    assert mtimes == {"a": newest, "a/b": newest, "a/b/c": newest, "x": newer}
+
+
+def test_explicit_dir_mtime_wins_and_propagates() -> None:
+    pinned = T0 - timedelta(days=400)
+    spec = tree(
+        [file("a/b/f", mtime=T0)],
+        dirs=["a", DirSpec(path="a/b", mtime=pinned)],
+    )
+    assert {d.path: d.mtime for d in spec.dirs} == {"a": pinned, "a/b": pinned}
+
+
+def test_empty_dir_needs_explicit_mtime() -> None:
+    with pytest.raises(ValidationError, match="needs an explicit mtime"):
+        tree([], dirs=["empty"])
+    assert tree([], dirs=[DirSpec(path="empty", mtime=T0)]).dirs[0].mtime == T0
+
+
+def test_dirs_accept_bare_strings_and_fill_mtimes_once() -> None:
+    raw = tree([file("a/f")], dirs=["a"]).model_dump(mode="json") | {"dirs": ["a"]}
+    spec = TreeSpec.model_validate(raw)
+    assert spec.dirs == [DirSpec(path="a", mtime=T0)]
+    # A validated spec stores explicit mtimes, so re-validating is a no-op.
+    assert TreeSpec.model_validate_json(spec.model_dump_json()) == spec
+    assert spec_hash(spec) == spec_hash(tree([file("a/f")], dirs=[DirSpec(path="a", mtime=T0)]))
+
+
+def test_dir_mtime_must_be_aware() -> None:
+    with pytest.raises(ValidationError, match="timezone-aware"):
+        DirSpec(path="a", mtime=datetime(2024, 1, 1))

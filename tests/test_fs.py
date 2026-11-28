@@ -7,6 +7,7 @@ import pytest
 
 from filesense_rl.fs import disk_usage, materialize, snapshot, state_from_spec
 from filesense_rl.fs.times import from_ns, to_ns
+from filesense_rl.schema import DirSpec
 
 from .factories import AWKWARD_NAMES, file, tree
 
@@ -81,7 +82,8 @@ def test_awkward_names(tmp_path: Path) -> None:
 
 
 def test_empty_dirs_and_empty_tree(tmp_path: Path) -> None:
-    spec = tree([], dirs=["a", "a/b", "c"])
+    t = datetime(2019, 9, 9, tzinfo=UTC)
+    spec = tree([], dirs=["a", DirSpec(path="a/b", mtime=t), DirSpec(path="c", mtime=t)])
     assert snapshot(materialize(spec, tmp_path / "t")) == state_from_spec(spec)
     empty = tree([])
     assert snapshot(materialize(empty, tmp_path / "e")) == state_from_spec(empty)
@@ -118,6 +120,12 @@ def test_snapshot_detects_drift(tmp_path: Path) -> None:
 
     (root / "d" / "a").chmod(0o600)
     assert snapshot(root) != expected
+    (root / "d" / "a").chmod(0o644)
+    assert snapshot(root) == expected
+
+    (root / "d" / "new").touch()  # adding an entry bumps the dir's mtime
+    (root / "d" / "new").unlink()
+    assert snapshot(root) != expected
 
 
 def test_snapshot_rejects_fifo(tmp_path: Path) -> None:
@@ -142,3 +150,17 @@ def test_disk_usage_counts_real_blocks(tmp_path: Path) -> None:
     (root / "dense").write_bytes(os.urandom(1 << 20))
     assert disk_usage(root) - sparse >= 1 << 20
     assert sparse < 1 << 20
+
+
+def test_dir_mtimes_materialize(tmp_path: Path) -> None:
+    old = datetime(2015, 1, 1, tzinfo=UTC)
+    new = datetime(2025, 6, 1, 8, 30, 0, 250000, tzinfo=UTC)
+    spec = tree(
+        [file("a/b/f", 1, mtime=old), file("a/g", 1, mtime=new)],
+        dirs=["a", "a/b", DirSpec(path="e", mtime=old)],
+    )
+    root = materialize(spec, tmp_path / "t")
+    assert os.lstat(root / "a").st_mtime_ns == to_ns(new)
+    assert os.lstat(root / "a" / "b").st_mtime_ns == to_ns(old)
+    assert os.lstat(root / "e").st_mtime_ns == to_ns(old)
+    assert snapshot(root) == state_from_spec(spec)

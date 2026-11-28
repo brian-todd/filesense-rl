@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import posixpath
 from datetime import UTC, datetime
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
@@ -14,6 +15,13 @@ from filesense_rl.schema.paths import ancestors, check_rel_path, check_symlink_t
 from filesense_rl.schema.persona import Persona
 
 MAX_MODE = 0o777
+
+
+def _aware_utc(v: datetime) -> datetime:
+    # Naive datetimes would make materialization depend on the machine's timezone.
+    if v.tzinfo is None or v.utcoffset() is None:
+        raise ValueError(f"timestamp must be timezone-aware: {v!r}")
+    return v.astimezone(UTC)
 
 
 class ContentPointer(SpecModel):
@@ -42,9 +50,8 @@ class FileSpec(SpecModel):
     atime: datetime
     mode: int = 0o644
     symlink_to: str | None = None
-    xattrs: dict[str, str] = Field(
-        default_factory=dict
-    )  # where-from URL, EXIF summary (metadata level 3)
+    # where-from URL, EXIF summary (metadata level 3)
+    xattrs: dict[str, str] = Field(default_factory=dict)
     hidden: HiddenLabels
     content: ContentPointer | None
 
@@ -63,10 +70,7 @@ class FileSpec(SpecModel):
     @field_validator("mtime", "ctime", "atime")
     @classmethod
     def _utc(cls, v: datetime) -> datetime:
-        # Naive datetimes would make materialization depend on the machine's timezone.
-        if v.tzinfo is None or v.utcoffset() is None:
-            raise ValueError(f"timestamp must be timezone-aware: {v!r}")
-        return v.astimezone(UTC)
+        return _aware_utc(v)
 
     @field_validator("mode")
     @classmethod
@@ -90,26 +94,48 @@ class FileSpec(SpecModel):
         return self.symlink_to is not None
 
 
+class DirSpec(SpecModel):
+    path: str  # relative to the tree root
+    # None = the newest mtime among the dir's children; TreeSpec fills it in on validation.
+    mtime: datetime | None = None
+
+    @field_validator("path")
+    @classmethod
+    def _check_path(cls, v: str) -> str:
+        return check_rel_path(v)
+
+    @field_validator("mtime")
+    @classmethod
+    def _utc(cls, v: datetime | None) -> datetime | None:
+        return None if v is None else _aware_utc(v)
+
+
 class TreeSpec(SpecModel):
     seed: int
     generator_version: str
     persona: Persona
     events: list[Event]
-    dirs: list[str]  # every directory, including implicit parents
+    dirs: list[DirSpec]  # every directory, including implicit parents
     files: list[FileSpec]
+
+    @field_validator("dirs", mode="before")
+    @classmethod
+    def _coerce_dirs(cls, v: Any) -> Any:
+        # Hand-written specs may list a dir as a bare path string.
+        if isinstance(v, list):
+            return [{"path": d} if isinstance(d, str) else d for d in v]
+        return v
 
     @field_validator("dirs")
     @classmethod
-    def _check_dirs(cls, v: list[str]) -> list[str]:
-        for d in v:
-            check_rel_path(d)
-        if len(set(v)) != len(v):
+    def _check_dirs(cls, v: list[DirSpec]) -> list[DirSpec]:
+        if len({d.path for d in v}) != len(v):
             raise ValueError("dirs contains duplicates")
         return v
 
     @model_validator(mode="after")
     def _check_tree(self) -> Self:
-        dirs = set(self.dirs)
+        dirs = {d.path for d in self.dirs}
         seen: set[str] = set()
         for f in self.files:
             if f.path in seen:
@@ -117,8 +143,33 @@ class TreeSpec(SpecModel):
             if f.path in dirs:
                 raise ValueError(f"{f.path!r} is listed as both a file and a dir")
             seen.add(f.path)
-        for path in [*self.dirs, *(f.path for f in self.files)]:
+        for path in [*dirs, *(f.path for f in self.files)]:
             for parent in ancestors(path):
                 if parent not in dirs:
                     raise ValueError(f"parent dir {parent!r} of {path!r} is missing from dirs")
+        self._fill_dir_mtimes()
         return self
+
+    def _fill_dir_mtimes(self) -> None:
+        """Give every dir without an explicit mtime its newest child's mtime (bottom-up)."""
+        newest: dict[str, datetime] = {}
+
+        def bump(path: str, t: datetime) -> None:
+            parent = posixpath.dirname(path)
+            if parent and (parent not in newest or t > newest[parent]):
+                newest[parent] = t
+
+        for f in self.files:
+            bump(f.path, f.mtime)
+        resolved: dict[str, datetime] = {}
+        # Deepest first, so each subdir's mtime is final before its parent reads it.
+        for d in sorted(self.dirs, key=lambda d: d.path.count("/"), reverse=True):
+            t = d.mtime if d.mtime is not None else newest.get(d.path)
+            if t is None:
+                raise ValueError(f"empty dir {d.path!r} needs an explicit mtime")
+            resolved[d.path] = t
+            bump(d.path, t)
+        self.dirs = [
+            d if d.mtime is not None else DirSpec(path=d.path, mtime=resolved[d.path])
+            for d in self.dirs
+        ]

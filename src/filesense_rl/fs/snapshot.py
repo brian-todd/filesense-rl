@@ -7,11 +7,14 @@ import stat
 from pathlib import Path
 
 from filesense_rl.fs.times import to_ns
-from filesense_rl.schema import FileState, TreeSpec, TreeState
+from filesense_rl.schema import DirState, FileState, TreeSpec, TreeState
 
 
-def _canonical(dirs: list[str], files: list[FileState]) -> TreeState:
-    return TreeState(dirs=tuple(sorted(dirs)), files=tuple(sorted(files, key=lambda f: f.path)))
+def _canonical(dirs: list[DirState], files: list[FileState]) -> TreeState:
+    return TreeState(
+        dirs=tuple(sorted(dirs, key=lambda d: d.path)),
+        files=tuple(sorted(files, key=lambda f: f.path)),
+    )
 
 
 def state_from_spec(spec: TreeSpec) -> TreeState:
@@ -26,7 +29,11 @@ def state_from_spec(spec: TreeSpec) -> TreeState:
         )
         for f in spec.files
     ]
-    return _canonical(list(spec.dirs), files)
+    dirs = []
+    for d in spec.dirs:
+        assert d.mtime is not None  # TreeSpec validation fills every dir mtime
+        dirs.append(DirState(path=d.path, mtime_ns=to_ns(d.mtime)))
+    return _canonical(dirs, files)
 
 
 def snapshot(root: str | Path) -> TreeState:
@@ -34,7 +41,7 @@ def snapshot(root: str | Path) -> TreeState:
 
     Raises ValueError on entries a spec can't describe (FIFOs, sockets, devices).
     """
-    dirs: list[str] = []
+    dirs: list[DirState] = []
     files: list[FileState] = []
     stack: list[tuple[str, str]] = [(os.fspath(root), "")]
     while stack:
@@ -54,7 +61,7 @@ def snapshot(root: str | Path) -> TreeState:
                         )
                     )
                 elif stat.S_ISDIR(st.st_mode):
-                    dirs.append(rel)
+                    dirs.append(DirState(path=rel, mtime_ns=st.st_mtime_ns))
                     stack.append((entry.path, rel))
                 elif stat.S_ISREG(st.st_mode):
                     files.append(

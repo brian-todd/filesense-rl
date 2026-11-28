@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 from hypothesis import strategies as st
 
-from filesense_rl.schema import FileSpec, TreeSpec
+from filesense_rl.schema import DirSpec, FileSpec, TreeSpec
 
 from .factories import AWKWARD_NAMES, labels, persona
 
@@ -84,11 +84,21 @@ def tree_specs(draw: st.DrawFn, max_dirs: int = 8, max_files: int = 20) -> TreeS
             )
         )
 
+    # Empty dirs need an explicit mtime; others may have one or derive it from their children.
+    non_empty = {posixpath.dirname(p) for p in [*dirs, *(f.path for f in files)]}
+    dir_specs = [
+        DirSpec(
+            path=d,
+            mtime=draw(timestamps if d not in non_empty else st.one_of(st.none(), timestamps)),
+        )
+        for d in dirs
+    ]
+
     return TreeSpec(
         seed=draw(st.integers(0, 2**32)),
         generator_version="hypothesis",
         persona=persona(),
         events=[],
-        dirs=dirs,
+        dirs=dir_specs,
         files=files,
     )

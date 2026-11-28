@@ -2,15 +2,23 @@
 
 from filesense_rl.schema.doctype import DocType
 from filesense_rl.schema.event import Event
-from filesense_rl.schema.filespec import ContentPointer, FileSpec, HiddenLabels, TreeSpec
+from filesense_rl.schema.filespec import (
+    ContentPointer,
+    DirSpec,
+    FileSpec,
+    HiddenLabels,
+    TreeSpec,
+)
 from filesense_rl.schema.io import canonical_json, load_spec, save_spec, spec_hash
 from filesense_rl.schema.persona import Persona
-from filesense_rl.schema.state import FileState, TreeState
+from filesense_rl.schema.state import DirState, FileState, TreeState
 from filesense_rl.schema.task import AnswerKey, Task
 
 __all__ = [
     "AnswerKey",
     "ContentPointer",
+    "DirSpec",
+    "DirState",
     "DocType",
     "Event",
     "FileSpec",
