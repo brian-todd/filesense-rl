@@ -15,6 +15,7 @@ import posixpath
 import random
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from filesense_rl.fs.times import to_ns
 from filesense_rl.schema import AnswerKey, FileSpec, TreeSpec
@@ -92,3 +93,14 @@ def clear_of_day_cut(spec: TreeSpec, files: Iterable[FileSpec], days: int) -> bo
 def clear_of_size_cut(files: Iterable[FileSpec], low: int, high: int) -> bool:
     """No file's size falls in [low, high] (the readings of one size threshold)."""
     return all(not low <= f.size <= high for f in files)
+
+
+def clear_of_instant(spec: TreeSpec, files: Iterable[FileSpec], age: int, margin: int) -> bool:
+    """No file's age (ns) is within `margin` ns of `age`."""
+    return all(abs(age_ns(spec, f) - age) > margin for f in files)
+
+
+def cutoff_text(spec: TreeSpec, days: int) -> str:
+    """The instant `days` days before now, as shown in listings."""
+    assert spec.now is not None
+    return f"{spec.now - timedelta(days=days):%Y-%m-%d %H:%M:%S} UTC"

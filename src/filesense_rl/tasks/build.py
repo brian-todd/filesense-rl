@@ -14,11 +14,12 @@ from dataclasses import dataclass
 
 from filesense_rl.emit.template import TemplateConfig, template_tree
 from filesense_rl.schema import AnswerKey, Task, TreeSpec, check_key, spec_hash
-from filesense_rl.tasks import organize
+from filesense_rl.tasks import cleanup, organize
 from filesense_rl.tasks.common import Template
 
 FAMILIES: dict[str, list[Template]] = {
     "A": organize.TEMPLATES,
+    "B": cleanup.TEMPLATES,
 }
 
 MAX_ATTEMPTS = 50  # fresh trees to try before giving up on a task
