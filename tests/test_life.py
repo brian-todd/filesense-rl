@@ -4,10 +4,10 @@ import collections
 
 import pytest
 
-from filesense_rl.emit.life import PRESETS, life_tree
+from filesense_rl.emit.life import GENERATOR_VERSION, PRESETS, life_tree
 from filesense_rl.env.docker import DockerSandbox
 from filesense_rl.fs import state_from_spec
-from filesense_rl.schema import TreeSpec
+from filesense_rl.schema import TreeSpec, spec_hash
 
 from .clues import DELETABLE, PROTECTED
 
@@ -23,6 +23,18 @@ def small() -> list[TreeSpec]:
 @pytest.fixture(scope="module")
 def full() -> list[TreeSpec]:
     return [life_tree(s, FULL) for s in range(6)]
+
+
+def test_pinned_output() -> None:
+    # Bump GENERATOR_VERSION and update these whenever generator output changes on purpose.
+    # Faker upgrades can change names too; uv.lock pins it.
+    assert GENERATOR_VERSION == "life-1"
+    assert spec_hash(life_tree(0, SMALL)) == (
+        "712f57d6e3b3e7cf31fcf77a180c95816b6263d636cea4c00fb5bdaa85b6ca47"
+    )
+    assert spec_hash(life_tree(0, FULL)) == (
+        "7111ff1d81e473ff74dc59155b761e31f43f1cf9abc87c9f4ffb4fb71423c807"
+    )
 
 
 def test_same_seed_same_tree() -> None:

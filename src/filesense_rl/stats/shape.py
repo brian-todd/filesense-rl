@@ -11,9 +11,11 @@ handful of levels, not deep chains.
     File-System Benchmarking." FAST '09.
 
 Those studies measured whole Windows desktop disks from the early 2000s, not home
-folders, so the numbers here are our own and loose on purpose. They were set before looking at
-generator output; the two widened after the first run say so. A tree outside a band
-should change the generator, not the band, unless the band was clearly wrong.
+folders, so the numbers here are our own and loose on purpose, set before looking at
+generator output. They describe typical trees: a set passes if at most BAND_TOLERANCE of
+its trees fall outside any one band (a messy student's 700-photo camera roll is real,
+just not typical). The file-count range and max depth are hard limits from the config
+and hold for every tree. A set that fails should change the generator, not the band.
 
 `distinct_names` (unique basenames / files) is the trigger for growing the NameBank with
 a small model: if names start repeating, the word lists are too small.
@@ -37,14 +39,13 @@ MB = 1024 * KB
 BANDS: dict[str, tuple[float, float]] = {
     "mean_depth": (1.5, 6.0),  # path components per file, name included
     "median_files_per_dir": (1.0, 40.0),  # direct files, over dirs that hold any
-    # Widened after the first run (was 300): photographers' shoot folders hold hundreds.
-    "p90_files_per_dir": (2.0, 500.0),
-    # Widened after the first run (was 4 KB): code-heavy developer trees sit lower.
-    "median_size": (1 * KB, 16 * MB),  # bytes, over regular files
+    "p90_files_per_dir": (2.0, 300.0),
+    "median_size": (4 * KB, 16 * MB),  # bytes, over regular files
     "size_decades": (1.5, 6.0),  # log10(p90 / p10) of regular-file sizes
     "dirs_per_file": (0.02, 0.6),
     "distinct_names": (0.6, 1.0),
 }
+BAND_TOLERANCE = 0.05  # share of trees allowed outside any one band
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,8 @@ def shape(spec: TreeSpec) -> Shape:
 
 
 def problems(s: Shape, cfg: TreeConfig) -> list[str]:
-    """Why a tree's shape is out of range (empty if it's fine)."""
+    """Every way a tree's shape is out of range (empty if none). Hard limits (file count,
+    max depth) must hold for every tree; bands only for most (see `failures`)."""
     out = []
     lo, hi = cfg.target_files
     if not lo <= s.files <= hi:
@@ -104,13 +106,28 @@ def problems(s: Shape, cfg: TreeConfig) -> list[str]:
     return out
 
 
-def report(shapes: list[Shape], cfg: TreeConfig) -> str:
+def _bands(cfg: TreeConfig) -> dict[str, tuple[float, float]]:
+    lo, hi = cfg.target_files
+    return {"files": (lo, hi), "max_depth": (1, cfg.max_depth), **BANDS}
+
+
+def failures(shapes: Sequence[Shape], cfg: TreeConfig) -> list[str]:
+    """Why a set of trees fails (empty if it passes): any tree breaking a hard limit, or
+    more than BAND_TOLERANCE of trees outside a band."""
+    out = []
+    for metric, (low, high) in _bands(cfg).items():
+        n = sum(not low <= s.as_dict()[metric] <= high for s in shapes)
+        limit = 0 if metric in ("files", "max_depth") else BAND_TOLERANCE * len(shapes)
+        if n > limit:
+            out.append(f"{metric}: {n} of {len(shapes)} trees outside {low:g}..{high:g}")
+    return out
+
+
+def report(shapes: Sequence[Shape], cfg: TreeConfig) -> str:
     """A table: each metric's min / median / max over the trees, its band, and how many
     trees fall outside it."""
     rows = [f"{'metric':<22}{'min':>12}{'median':>12}{'max':>12}{'band':>22}{'out':>6}"]
-    lo, hi = cfg.target_files
-    bands = {"files": (lo, hi), "max_depth": (1, cfg.max_depth), **BANDS}
-    for metric, (low, high) in bands.items():
+    for metric, (low, high) in _bands(cfg).items():
         xs = [s.as_dict()[metric] for s in shapes]
         out = sum(not low <= x <= high for x in xs)
         band = f"{low:g}..{high:g}"

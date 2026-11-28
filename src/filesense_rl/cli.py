@@ -51,7 +51,7 @@ def _cmd_gen(args: argparse.Namespace) -> int:
 
     from filesense_rl.emit.life import GENERATOR_VERSION, PRESETS, life_tree
     from filesense_rl.schema import save_spec, spec_hash
-    from filesense_rl.stats.shape import problems, report, shape
+    from filesense_rl.stats.shape import BAND_TOLERANCE, failures, report, shape
 
     out: Path | None = args.out
     if out is not None and out.exists() and any(out.iterdir()):
@@ -81,12 +81,12 @@ def _cmd_gen(args: argparse.Namespace) -> int:
         return 0
     shapes = [shape(t) for t in trees]
     print(report(shapes, cfg.tree))
-    bad = [
-        (t.seed, why) for t, s in zip(trees, shapes, strict=True) if (why := problems(s, cfg.tree))
-    ]
-    for seed, why in bad[:10]:
-        print(f"seed {seed}: {'; '.join(why)}", file=sys.stderr)
-    return 1 if bad else 0
+    tol = f"at most {BAND_TOLERANCE:.0%} of trees may fall outside each band"
+    failed = failures(shapes, cfg.tree)
+    for why in failed:
+        print(f"filesense gen: {why}", file=sys.stderr)
+    print(f"shape check: {'FAIL' if failed else 'pass'} ({tol})")
+    return 1 if failed else 0
 
 
 def _cmd_sandbox(args: argparse.Namespace) -> int:
@@ -176,7 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument(
                 "--report",
                 action="store_true",
-                help="print shape metrics; exit 1 if any tree is out of range",
+                help="print shape metrics; exit 1 if the set is out of range",
             )
             p.set_defaults(func=_cmd_gen)
         elif name == "materialize":

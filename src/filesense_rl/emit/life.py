@@ -201,7 +201,17 @@ class LifeBuilder(TreeBuilder):
     def camera_folder(self, ev: Event, tidy_folder: str) -> str:
         if self.tidy():
             return tidy_folder
-        return self.rng.choice(("Pictures", "Pictures/Camera Roll", f"Pictures/{ev.start.year}"))
+        # Messy, but phone sync and photo exports usually still split by date.
+        start = ev.start
+        return self.rng.choice(
+            (
+                f"Pictures/Photos from {start.year}",
+                f"Pictures/{start.year}",
+                f"Pictures/InstantUpload/{start.year}/{start.month:02d}",  # sync by month
+                "Pictures/Camera Roll",
+                "Pictures",
+            )
+        )
 
     # ----------------------------------------------------------------- events --
 

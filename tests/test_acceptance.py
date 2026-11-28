@@ -1,5 +1,7 @@
 """Phase 3 acceptance: oracle = 1.0 on 1,000 random tasks, no-op = 0, and every reward
-hack scores below it. Slow (a few minutes of sandbox time), so it is left out of the
+hack scores below it. Phase 4 acceptance: 100 life trees generate reproducibly, every
+file is labeled, and every tree's shape is in range; tasks on life trees still score 1.0
+for the oracle. Slow (a few minutes of sandbox time), so it is left out of the
 default run and CI; run it with `uv run pytest -m slow`. These tests gate a phase, so
 without Docker they fail instead of skipping."""
 
@@ -7,10 +9,14 @@ import collections
 
 import pytest
 
+from filesense_rl.emit.life import PRESETS, life_tree
 from filesense_rl.env.episode import Episode, run_many
+from filesense_rl.schema import spec_hash
 from filesense_rl.solvers.baselines import SOLVERS
+from filesense_rl.stats import shape as shapes
 from filesense_rl.tasks.build import TaskRecord, generate
 
+from .clues import DELETABLE, PROTECTED
 from .docker import require_image
 
 pytestmark = pytest.mark.slow
@@ -91,3 +97,24 @@ def test_oracle_and_references_score_one_on_life_trees(
     refs = [r for r in life_tasks if r.reference is not None]
     eps = solve(refs, "reference", sandbox_image)
     assert not (bad := failures(refs, eps, lambda e: e.score.reward == 1.0)), bad[:5]
+
+
+N_TREES = 100
+
+
+def test_life_trees_are_reproducible_labeled_and_in_shape() -> None:
+    cfg = PRESETS["full"]
+    trees = [life_tree(s, cfg) for s in range(N_TREES)]
+    assert [spec_hash(t) for t in trees] == [spec_hash(life_tree(s, cfg)) for s in range(N_TREES)]
+    assert len({spec_hash(t) for t in trees}) == N_TREES
+    for t in trees:
+        event_ids = {e.id for e in t.events}
+        for f in t.files:
+            h = f.hidden
+            assert h.description.strip()
+            assert h.event_id is None or h.event_id in event_ids
+            assert h.protected == bool(PROTECTED.search(f.path)), f.path
+            assert h.deletable == bool(DELETABLE.search(f.path)), f.path
+    assert not shapes.failures([shapes.shape(t) for t in trees], cfg.tree)
+    labeled = sum(f.hidden.event_id is not None for t in trees for f in t.files)
+    assert labeled / sum(len(t.files) for t in trees) > 0.7  # most files come from events

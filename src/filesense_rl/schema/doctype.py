@@ -1,4 +1,5 @@
-"""DocType taxonomy (v1). Freeze at the end of Phase 4: answer keys depend on it."""
+"""DocType taxonomy (v1). Frozen at the end of Phase 4: answer keys depend on it, so
+adding, removing, or renaming a type is a schema change (tests/test_schema.py pins it)."""
 
 from __future__ import annotations
 

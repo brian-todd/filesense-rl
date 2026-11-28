@@ -5,7 +5,7 @@ import dataclasses
 import pytest
 
 from filesense_rl.schema import TreeConfig
-from filesense_rl.stats.shape import BANDS, Shape, problems, report, shape
+from filesense_rl.stats.shape import BANDS, Shape, failures, problems, report, shape
 
 from .factories import file, tree
 
@@ -46,3 +46,14 @@ def test_problems_name_each_metric_out_of_range() -> None:
     table = report([s, bad], cfg)
     assert "distinct_names" in table.splitlines()[-1]
     assert table.splitlines()[-1].split()[-1] == "1"
+
+
+def test_bands_allow_a_few_outliers_but_hard_limits_none() -> None:
+    mid = {m: (lo + hi) / 2 for m, (lo, hi) in BANDS.items()}
+    good = Shape(files=100, dirs=10, max_depth=4, **mid)
+    odd = dataclasses.replace(good, distinct_names=0.2)
+    cfg = TreeConfig(target_files=(30, 150), max_depth=6)
+    assert failures([good] * 19 + [odd], cfg) == []  # 5% outside one band: fine
+    assert failures([good] * 9 + [odd], cfg) == ["distinct_names: 1 of 10 trees outside 0.6..1"]
+    deep = dataclasses.replace(good, max_depth=7)
+    assert failures([good] * 99 + [deep], cfg) == ["max_depth: 1 of 100 trees outside 1..6"]
