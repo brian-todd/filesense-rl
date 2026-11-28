@@ -15,7 +15,8 @@ Read it before starting a phase. If the code and PLAN.md disagree, stop and ask.
   Never change a schema silently: propose the change and get approval first.
 - **Tests gate every phase.** A phase is done only when its acceptance criteria pass as
   automated tests. Run `uv run ruff check`, `uv run ruff format --check`, `uv run ty check`,
-  and `uv run pytest` before every commit.
+  and `uv run pytest` before every commit. Before marking a phase done, also run
+  `uv run pytest -m slow` (long acceptance runs; local only, CI stays minimal).
 - **Destructive mistakes cost more than unfinished work** — in rewards, and in how you work.
 
 ## Data and public-repo hygiene

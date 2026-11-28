@@ -12,6 +12,14 @@ produces both supervised (SFT) data and the RL environment. See [PLAN.md](PLAN.m
 uv sync
 uv run filesense --help
 uv run ruff check && uv run ruff format --check && uv run ty check && uv run pytest
+uv run pytest -m slow   # acceptance runs (thousands of sandbox episodes; not in CI)
+```
+
+Task sets for the one-shot bash format:
+
+```sh
+uv run filesense tasks gen --n 1000 --seed 0          # -> /data/projects/filesense-rl/tasks/...
+uv run filesense tasks check <dir> --solver oracle    # rewards per family, in the sandbox
 ```
 
 Generated data (caches, materialized trees, downloaded content) lives outside the repository, in

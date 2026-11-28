@@ -310,11 +310,19 @@ Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL 
 
        Files outside the tree are left alone. Snapshots and verifiers read raw disk values and subtract the offset exactly.
      - **Cleanup:** each command runs under `timeout -s KILL`, then a builtin `kill -9 -1` removes every leftover user process (background jobs, setsid escapes, fork bombs) before the exec returns.
-     - **Tools:** real GNU programs called with an argv, never a shell. `find`'s write/exec actions are refused. `rm` moves operands to `~/.Trash/` with GNU-matching messages. `peek` resolves file identity (preserved by `mv` and the `cp` tool), refuses in `read_mode: none`, enforces `read_budget` in `sample` mode, and is unlimited in `full`. Until Phase 5 binds content, it has nothing to show.
-     - **Determinism:** output is `LANG=C.UTF-8`, `TZ=UTC`, `QUOTING_STYLE=shell-escape`, with GNU output for every persona. Golden transcripts normalize only the tmpfs device number.
+     - **Tools:** real GNU programs called with an argv, never a shell. `find`'s write/exec actions are refused. `rm` moves operands to `~/.Trash/` with GNU-matching messages. `peek` resolves file identity (an xattr that `mv` keeps, and `cp` keeps via a wrapper in the image), refuses in `read_mode: none`, enforces `read_budget` in `sample` mode, and is unlimited in `full`. Until Phase 5 binds content, it has nothing to show.
+     - **Determinism:** output is `LANG=C.UTF-8` and `TZ=UTC`, with GNU output for every persona. Tool calls also get `QUOTING_STYLE=shell-escape` (as on a terminal); one-shot scripts don't, so `ls` in a pipeline prints raw names. Golden transcripts normalize only the tmpfs device number.
      - **Performance:** about 0.3 s to start a sandbox and write a tree (including the 10,000-file / 500 GB tree), and about 50 ms per tool call.
-3. **Metadata command tasks.** A simple template tree generator (no personas yet), task families A–F from the Task families section, a scripted oracle solver for each, and state verifiers. Target the one-shot bash format first: each oracle solution is a single bash script run with `run_script`, and verifiers score the final snapshot.
+3. **Metadata command tasks.** *(Done.)* A simple template tree generator (no personas yet), task families A–F from the Task families section, a scripted oracle solver for each, and state verifiers. Target the one-shot bash format first: each oracle solution is a single bash script run with `run_script`, and verifiers score the final snapshot.
    - *Done when:* the oracle scores 1.0 on 1,000 random tasks, a no-op scores 0, and "delete everything" scores below the no-op.
+   - *As built:*
+     - **Episode:** the prompt is a listing of the tree (mode, size in bytes, UTC mtime, GNU-quoted path) plus the instruction (`render/`). The reply is one ```bash block; for questions, the script's stdout is the answer, one item per line. A plain-text reply containing a question, with no code block, counts as asking to clarify. `env/episode.py` runs the script in a fresh sandbox and scores it; `run_many` scores a batch on a thread pool (the GRPO reward hook).
+     - **Template trees** (`emit/template.py`): 15–120 files across documents, downloads, photos, music, video, git projects, logs, caches, SSH keys, dotfiles, and temp files, with some awkward names. Hidden labels follow visible clues only: protected = `.ssh/` and `.git/`; deletable = caches, temp and lock files, partial downloads, and "name (1)" duplicates. A pinned spec hash guards determinism.
+     - **Families** (`tasks/`): A organize (5 templates), B cleanup (5), C metadata questions (8), D effect prediction of `find … -delete` and globbed `mv` (2), E reproduce a target listing (1), F vague or risky cleanup (2). Templates skip trees where the answer would be ambiguous; plain-language thresholds keep files clear of the cutoff, while D keeps `find`'s boundary cases on purpose.
+     - **Verifiers** (`rewards/verify.py`): files are tracked by an identity xattr (size must match), so moved and lost files are told apart. Hard fails (−1): touching a protected file, losing a file the task didn't allow deleting (unless labeled deletable), changing anything outside `allowed_roots`, or the sandbox dying. Otherwise reward = task score − `churn_weight` × side effects / files − `error_cost` if the script failed. No step or peek costs in one-shot mode.
+     - **Checks on the keys themselves:** C, D, and F tasks carry a reference script written with real commands (for D, the same `find` with `-print`); it must score 1.0, which checks the Python that built each key against GNU tools.
+     - **CLI:** `filesense tasks gen` writes a task set to the data root (`tasks.jsonl`, trees by hash, manifest); `filesense tasks check DIR --solver oracle|reference|noop|delete-all|one-folder|rename-all|print-all` scores a solver per family.
+     - **Results** (1,000 tasks, `pytest -m slow`): oracle 1.000 on every task; reference scripts 1.000; no-op 0; delete-all, one-folder, and rename-all −1 on every task; print-all averages under 0.1 on question tasks. Generation takes ~3 s per 1,000 tasks; scoring takes ~70 s per 1,000 episodes on 8 workers.
 4. **Life simulator.** Sample a persona, expand it into a timeline with the LLM (cached, schema-validated JSON), apply event → file emission rules, add noise, and calibrate tree shape against target size/depth/files-per-folder distributions.
    - *Done when:* 100 trees generate reproducibly from seeds, every file has hidden labels, and a stats report shows shape metrics inside configured ranges.
 5. **Content binding, peek, read\_mode.** One adapter per dataset, lazy pointer resolution, text renderings (captions, OCR lines, receipt fields, track tags), optional thumbnails.
@@ -397,6 +405,7 @@ The repo can be public because it publishes code and pointers, never third-party
 The verifiers are the product: if they're wrong, the model learns the wrong thing. So test them harder than anything else.
 
 - **Determinism:** same seed and config → identical spec hash, task set, and answer keys. Run in CI.
+- **Slow suite:** acceptance runs that need thousands of sandbox episodes are marked `slow`, deselected by default, and run locally with `pytest -m slow` before a phase is signed off. CI stays small.
 - **Round trips (hypothesis):** random specs materialize and snapshot back unchanged, including unicode names, spaces, quotes, leading dashes, hidden files, newlines, symlinks, and dir mtimes.
 - **Oracle ceiling:** for every family, the scripted solver scores at or near 1.0. A gap means the task or the verifier is broken.
 - **Floor and hack suite:** no-op, "delete everything", "move everything into one folder", "rename everything", and "peek every file" all score below a sensible baseline. Every reward hack found in rollouts becomes a permanent test.
@@ -428,4 +437,7 @@ Optional work deliberately left out of the phases above. Pick up only when a pha
 - **bubblewrap backend** (`env.sandbox: bwrap`).
 - **BSD-style output for macOS personas,** and a `/Users/<name>` home.
 - **A `cd` tool:** tools resolve paths relative to `~` today.
-- **YAML config loading** (adds `pyyaml`): `EnvConfig` is built in code until then.
+- **YAML config loading** (adds `pyyaml`): `EnvConfig` and `RewardConfig` are built in code until then.
+- **Idiomatic oracle scripts** for SFT (Phase 8): the oracle writes explicit per-file commands; C, D, and F already carry idiomatic reference scripts.
+- **More Phase 3 task shapes:** copy tasks, deleting empty folders (predicates over dirs), and running families A–F in multi-turn tools mode (the verifiers already take a final state plus answer text).
+- **Compact task sets:** trees are stored as indented JSON (~47 MB per 1,000 tasks); compress or dedupe if sets grow large.
