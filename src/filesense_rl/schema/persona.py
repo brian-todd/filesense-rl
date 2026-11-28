@@ -6,12 +6,14 @@ from typing import Literal
 
 from filesense_rl.schema.base import SpecModel
 
+Archetype = Literal[
+    "student", "developer", "photographer", "small_business", "parent", "researcher"
+]
+
 
 class Persona(SpecModel):
     id: str
-    archetype: Literal[
-        "student", "developer", "photographer", "small_business", "parent", "researcher"
-    ]
+    archetype: Archetype
     source_ref: str | None  # PersonaHub row id it was seeded from
     tidiness: float  # 0 = chaos, 1 = meticulous; drives noise rates
     naming_style: str  # e.g. "snake", "spaces", "dated_prefix", "camera_default"

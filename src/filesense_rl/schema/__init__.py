@@ -1,5 +1,6 @@
 """Pydantic models: persona, event, file spec, tree spec, task, answer key."""
 
+from filesense_rl.schema.config import GenConfig, NoiseConfig, TreeConfig, WorldConfig
 from filesense_rl.schema.doctype import DocType
 from filesense_rl.schema.env import EnvConfig, StepResult
 from filesense_rl.schema.event import Event
@@ -35,7 +36,9 @@ __all__ = [
     "Event",
     "FileSpec",
     "FileState",
+    "GenConfig",
     "HiddenLabels",
+    "NoiseConfig",
     "Persona",
     "Placement",
     "PredicatePayload",
@@ -43,8 +46,10 @@ __all__ = [
     "StatePayload",
     "StepResult",
     "Task",
+    "TreeConfig",
     "TreeSpec",
     "TreeState",
+    "WorldConfig",
     "canonical_json",
     "check_key",
     "load_spec",
