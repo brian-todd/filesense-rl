@@ -15,10 +15,17 @@ uv run ruff check && uv run ruff format --check && uv run ty check && uv run pyt
 uv run pytest -m slow   # acceptance runs (thousands of sandbox episodes; not in CI)
 ```
 
+Life-simulator trees (persona -> timeline -> labeled files -> noise):
+
+```sh
+uv run filesense gen --n 100 --size full --report     # shape metrics; add --out DIR to save
+```
+
 Task sets for the one-shot bash format:
 
 ```sh
 uv run filesense tasks gen --n 1000 --seed 0          # -> /data/projects/filesense-rl/tasks/...
+uv run filesense tasks gen --n 1000 --trees life-small  # tasks on life-simulator trees
 uv run filesense tasks check <dir> --solver oracle    # rewards per family, in the sandbox
 ```
 

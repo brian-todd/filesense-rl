@@ -52,7 +52,7 @@ filesense-rl/
 │   └── archetypes/          # persona archetype overrides (student, developer, ...)
 ├── src/filesense_rl/
 │   ├── schema/              # pydantic models: persona, event, filespec, state, task, answer key
-│   ├── world/               # persona -> timeline (LLM-backed, cached)
+│   ├── world/               # persona -> timeline (templates + NameBank; LLM-backed later)
 │   ├── emit/                # event -> files: emission rules, name templates
 │   ├── noise/               # duplicates, (1) copies, hashed names, mtime damage
 │   ├── stats/               # size / depth / files-per-dir distributions
@@ -215,6 +215,11 @@ class AnswerPayload(SpecModel):      # kind="exact" | "set": C metadata QA, D ef
 
 class RewardConfig(SpecModel):       # fields as in the rewards: section of the config below
     ...
+
+class GenConfig(SpecModel):          # the world: and tree: sections below (schema/config.py)
+    world: WorldConfig               # archetypes, persona_source ("templates"), timeline_years
+    tree: TreeConfig                 # target_files, max_depth, noise: NoiseConfig (four rates)
+                                     # llm, personahub, metadata_level: left out until needed
 ```
 
 `check_key(spec, key)` cross-checks a key against its tree (paths exist, `protected_paths` matches the labels, placements don't collide), since pydantic validates a key on its own.
@@ -232,7 +237,7 @@ class RewardConfig(SpecModel):       # fields as in the rewards: section of the 
 
 `spec_hash()` is SHA-256 over key-sorted canonical JSON.
 
-**DocType taxonomy (v1):** the 16 RVL-CDIP classes, plus `receipt`, `tax_form`, `lease`, `id_scan`, `bank_statement`, `pay_stub`, `boarding_pass`, `photo`, `screenshot`, `video`, `audio_track`, `source_code`, `config`, `installer`, `archive`, `log`, `dataset`, `notes`. Freeze it at the end of Phase 4, because answer keys depend on it.
+**DocType taxonomy (v1):** the 16 RVL-CDIP classes, plus `receipt`, `tax_form`, `lease`, `id_scan`, `bank_statement`, `pay_stub`, `boarding_pass`, `photo`, `screenshot`, `video`, `audio_track`, `source_code`, `config`, `installer`, `archive`, `log`, `dataset`, `notes`. Frozen at the end of Phase 4 (a test pins the list), because answer keys depend on it. Essays and problem sets are `notes` and syllabi are `specification`; an `essay` type would be a schema change.
 
 ## Configuration
 
@@ -243,12 +248,12 @@ seed: 1234
 
 world:
   archetypes: [student, developer, photographer]   # held-out ones live in eval/splits.py
-  persona_source: personahub      # or "templates" for offline runs
+  persona_source: templates       # "personahub" later, with the teacher
   timeline_years: [2021, 2026]
-  llm:
-    enabled: true                 # false = template-only names and timelines
-    model: <teacher model id>
-    cache_dir: /data/projects/filesense-rl/cache/llm
+  # llm:                          # deferred (2026-11-28); see Open decisions
+  #   enabled: true
+  #   model: <teacher model id>
+  #   cache_dir: /data/projects/filesense-rl/cache/llm
 
 tree:
   target_files: [200, 5000]       # sampled per tree
@@ -323,8 +328,17 @@ Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL 
      - **Checks on the keys themselves:** C, D, and F tasks carry a reference script written with real commands (for D, the same `find` with `-print`, or `printf` over the same glob); it must score 1.0, which checks the Python that built each key against GNU tools.
      - **CLI:** `filesense tasks gen` writes a task set to the data root (`tasks.jsonl`, trees by hash, manifest); `filesense tasks check DIR --solver oracle|reference|noop|delete-all|one-folder|rename-all|print-all` scores a solver per family.
      - **Results** (1,000 tasks, `pytest -m slow`): oracle 1.000 on every task; reference scripts 1.000; on the first 300 tasks, no-op 0 and delete-all, one-folder, and rename-all exactly −1; print-all averages under 0.1 (max under 0.5) on the C and D tasks among them. The slow suite fails, not skips, without Docker. Generation takes ~3 s per 1,000 tasks; scoring takes ~70 s per 1,000 episodes on 8 workers.
-4. **Life simulator.** Sample a persona, expand it into a timeline with the LLM (cached, schema-validated JSON), apply event → file emission rules, add noise, and calibrate tree shape against target size/depth/files-per-folder distributions.
+4. **Life simulator.** *(Done.)* Sample a persona, expand it into a timeline (templates now; an LLM later), apply event → file emission rules, add noise, and calibrate tree shape against target size/depth/files-per-folder distributions.
    - *Done when:* 100 trees generate reproducibly from seeds, every file has hidden labels, and a stats report shows shape metrics inside configured ranges.
+   - *As built:*
+     - **No teacher model** (decided 2026-11-28): timelines come from per-archetype templates and names from a `NameBank` (Faker with a fixed seed plus curated lists, `world/names.py`). The NameBank is the seam for a bank grown offline by a small model later (Deferred items). Labels never come from it.
+     - **Personas** (`world/persona.py`): the three training archetypes (student, developer, photographer), tidiness ~ Beta(2, 2), the template naming styles, Linux only. The owner's name and home city only surface in file names, so `Persona` is unchanged.
+     - **Timelines** (`world/timeline.py`): students get terms (courses with essay topics) and summer jobs; developers get jobs, side projects, and clients; photographers get a stream of client shoots. Everyone gets trips, purchases, medical visits, celebrations, moves, a hobby, and tax years.
+     - **Files** (`emit/life.py`): each event type emits labeled files: boarding passes and photo bursts, RAW+XMP bundles (`bundle_id`) and exports, git working trees (protected `.git`), essay version families (`is_final` on the submitted one), pay stubs, tax forms, leases, receipts, medical records (sensitivity set per file). Tidiness picks each event's folder (a tidy home such as `Documents/Taxes/2024/`, or Downloads/Desktop). The file budget is split across events by type weight with caps, and small budgets use fewer, fuller events. Background files reuse the template areas. Presets: `small` (30–150 files, depth 6, for one-shot prompts) and `full` (the config defaults).
+     - **Noise** (`noise/apply.py`): hashed and misleading names, folder copies that reset mtimes, and "(1)" duplicates, at the config rates × 2(1 − tidiness). Files whose names carry their own signal (protected, deletable, bundles, version families, code) are left alone.
+     - **Shape** (`stats/shape.py`, `filesense gen --report`): depth, files per folder, size spread, folders per file, and distinct names, against loose bands set before looking at output (citing the FAST '07/'09 metadata studies). Bands describe typical trees: at most 5% of a set may fall outside any one band; file count and depth are hard limits.
+     - **Reuse by Phase 3:** `filesense tasks gen --trees life-small` builds families A–F on life trees; the template generator stays the default.
+     - **Results:** 100 full trees (about 2,600 files each, ~60 ms per tree) are reproducible, labeled, and in shape; the oracle and reference scripts score 1.0 on 300 tasks built on life trees. `DocType` is frozen.
 5. **Content binding, peek, read\_mode.** One adapter per dataset, lazy pointer resolution, text renderings (captions, OCR lines, receipt fields, track tags), optional thumbnails.
    - *Done when:* sampled content matches its file's `doc_type` for every adapter; `peek` is refused in `none` mode; the budget is enforced; disk use stays small until files are peeked.
 6. **Content inference tasks.** Classify, link to event, pick the final version, flag sensitive files, find a document, explain a folder. Probability outputs scored with Brier.
@@ -423,7 +437,7 @@ None of these block Phases 0–3. Make each call before the phase that needs it.
 - [ ] **Base model** for SFT and GRPO, and how many GPUs you have. This decides LoRA vs full fine-tune. Needed by Phase 9.
 - [ ] **Text-only or vision peek.** Text renderings keep a text-only model; thumbnails need a small vision-language model. Needed by Phase 5.
 - [x] **First RL format:** one-shot bash on small trees first (decided 2026-11-28). Multi-turn tools on large trees come later; both modes already run in the Phase 2 sandbox.
-- [ ] **Teacher model** for timeline expansion, filename variety, and distilled trajectories. Needed by Phase 4.
+- [x] **Teacher model:** deferred (decided 2026-11-28). Phase 4 uses templates, Faker, and curated lists. A ≤1B Apache-licensed model may later grow the NameBank offline (Deferred items). For Phase 8, trajectories come mainly from the oracle and reference scripts; a larger open model on the multi-GPU training machine is optional. Real-drive labeling needs a larger model, decided then.
 - [ ] **Findability evaluator:** the model being trained, a frozen copy of it, or a larger model. A frozen copy is cheapest; a larger model is harder to game.
 - [ ] **Held-out split:** which archetypes and naming styles never appear in training.
 - [ ] **Real-drive test set:** which of your folders to scan, and which teacher labels them.
@@ -440,4 +454,8 @@ Optional work deliberately left out of the phases above. Pick up only when a pha
 - **YAML config loading** (adds `pyyaml`): `EnvConfig` and `RewardConfig` are built in code until then.
 - **Idiomatic oracle scripts** for SFT (Phase 8): the oracle writes explicit per-file commands; C, D, and F already carry idiomatic reference scripts.
 - **More Phase 3 task shapes:** copy tasks, deleting empty folders (predicates over dirs), and running families A–F in multi-turn tools mode (the verifiers already take a final state plus answer text).
+- **Grow the NameBank with a small model** (≤1B, Apache-licensed, e.g. Qwen2.5-0.5B): generate candidates per slot offline, filter with code, and store a versioned bank in the data root. Trigger: `distinct_names` falls in the shape report, or the model does worse on held-out naming styles. Needs `transformers`/`torch` and a one-time weight download (ask first).
+- **PersonaHub personas** (`persona_source: personahub`), with the teacher. Its CC-BY-NC-SA terms carry over to published data.
+- **Held-out archetypes** (small_business, parent, researcher): timeline templates, once the held-out split is chosen.
+- **`llm` and `metadata_level` config,** when a teacher or xattrs arrive.
 - **Compact task sets:** trees are stored as indented JSON (~47 MB per 1,000 tasks); compress or dedupe if sets grow large.
