@@ -23,7 +23,7 @@ from typing import Self
 
 from filesense_rl.env.image import ensure_image
 from filesense_rl.fs.materialize import spec_ops
-from filesense_rl.fs.snapshot import state_from_scan
+from filesense_rl.fs.snapshot import identities, state_from_scan
 from filesense_rl.fs.times import to_ns
 from filesense_rl.schema import EnvConfig, TreeSpec, TreeState
 
@@ -37,11 +37,13 @@ BASE_ENV = {
     "HOME": HOME,
     "USER": "user",
     "LOGNAME": "user",
-    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "PATH": "/usr/local/bin:/usr/bin:/bin",  # /usr/local/bin/cp keeps file identity
     "LANG": "C.UTF-8",
     "TZ": "UTC",
-    "QUOTING_STYLE": "shell-escape",
 }
+# Tool output is shown to the model as if on a terminal, where GNU ls quotes odd names.
+# Scripts don't get this: inside a pipeline, ls prints raw names, as on a real machine.
+TOOL_ENV = {"QUOTING_STYLE": "shell-escape"}
 
 _HOST_GRACE_S = 15.0  # host-side backstop beyond the in-container timeout
 
@@ -182,8 +184,8 @@ class DockerSandbox:
 
     # ------------------------------------------------------------------ running --
 
-    def _env_flags(self, shim: bool) -> list[str]:
-        env = dict(BASE_ENV)
+    def _env_flags(self, shim: bool, extra: dict[str, str] | None = None) -> list[str]:
+        env = BASE_ENV | (extra or {})
         if shim:
             env |= {
                 "LD_PRELOAD": SHIM,
@@ -223,8 +225,10 @@ class DockerSandbox:
         timeout_s: float | None = None,
         shim: bool = True,
         stdin: bytes | None = None,
+        env: dict[str, str] | None = None,
     ) -> ExecResult:
-        """Run argv (no shell) as the sandbox user in /home/user, then kill leftovers."""
+        """Run argv (no shell) as the sandbox user in /home/user, then kill leftovers.
+        `env` adds variables on top of BASE_ENV."""
         self._require_alive()
         timeout_s = timeout_s if timeout_s is not None else self.cfg.command_timeout_s
         cmd = [
@@ -234,7 +238,7 @@ class DockerSandbox:
             USER,
             "-w",
             HOME,
-            *self._env_flags(shim),
+            *self._env_flags(shim, env),
             self.name,
             "bash",
             "-c",
@@ -293,8 +297,13 @@ class DockerSandbox:
 
     def snapshot(self) -> TreeState:
         """The tree's current state in the spec frame, comparable to state_from_spec."""
+        return self.snapshot_with_ids()[0]
+
+    def snapshot_with_ids(self) -> tuple[TreeState, dict[str, str]]:
+        """The snapshot, plus path -> file identity (spec file index) for tagged files."""
         dirs, files = self.scan()
-        return state_from_scan(dirs, files, offset_ns=self.offset_s * 1_000_000_000)
+        state = state_from_scan(dirs, files, offset_ns=self.offset_s * 1_000_000_000)
+        return state, identities(files)
 
 
 def gc_containers() -> list[str]:

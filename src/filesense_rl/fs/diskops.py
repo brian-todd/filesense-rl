@@ -16,7 +16,7 @@ import stat
 
 DIR_MODE = 0o755
 XATTR_CTIME = "user.filesense.ctime"  # spec-frame ctime, decimal ns (read by the sandbox shim)
-XATTR_ID = "user.filesense.id"  # stable file identity (used by peek)
+XATTR_ID = "user.filesense.id"  # stable file identity (peek, and verifiers telling moved from lost)
 
 # (path, mtime_ns)
 DirOp = tuple[str, int]
@@ -24,8 +24,8 @@ DirOp = tuple[str, int]
 FileOp = tuple[str, int, int, int, int, int, "str | None", "str | None"]
 # (path, mtime_ns, ino)
 DirEntry = tuple[str, int, int]
-# (path, size, mtime_ns, mode or None for symlinks, symlink_to, ino)
-FileEntry = tuple[str, int, int, "int | None", "str | None", int]
+# (path, size, mtime_ns, mode or None for symlinks, symlink_to, ino, file_id or None)
+FileEntry = tuple[str, int, int, "int | None", "str | None", int, "str | None"]
 
 
 def apply(
@@ -88,6 +88,13 @@ def apply(
         os.utime(os.path.join(root, path), ns=(t, t))
 
 
+def _file_id(path: str) -> str | None:
+    try:
+        return os.getxattr(path, XATTR_ID, follow_symlinks=False).decode()
+    except OSError:  # untagged (ENODATA) or no xattr support
+        return None
+
+
 def scan(root: str) -> tuple[list[DirEntry], list[FileEntry]]:
     """Every entry under `root` (excluding root itself), without following symlinks.
 
@@ -104,13 +111,14 @@ def scan(root: str) -> tuple[list[DirEntry], list[FileEntry]]:
                 st = entry.stat(follow_symlinks=False)
                 if stat.S_ISLNK(st.st_mode):
                     target = os.readlink(entry.path)
-                    files.append((rel, 0, st.st_mtime_ns, None, target, st.st_ino))
+                    files.append((rel, 0, st.st_mtime_ns, None, target, st.st_ino, None))
                 elif stat.S_ISDIR(st.st_mode):
                     dirs.append((rel, st.st_mtime_ns, st.st_ino))
                     stack.append((entry.path, rel))
                 elif stat.S_ISREG(st.st_mode):
                     mode = stat.S_IMODE(st.st_mode)
-                    files.append((rel, st.st_size, st.st_mtime_ns, mode, None, st.st_ino))
+                    file_id = _file_id(entry.path)
+                    files.append((rel, st.st_size, st.st_mtime_ns, mode, None, st.st_ino, file_id))
                 else:
                     raise ValueError(f"unsupported file type at {rel!r}: {oct(st.st_mode)}")
     return dirs, files

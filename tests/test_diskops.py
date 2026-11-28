@@ -34,6 +34,6 @@ def test_tagging_and_offset(tmp_path: Path) -> None:
     assert os.lstat(f).st_mtime_ns == 2 * 10**18 + offset
     dirs, files = diskops.scan(root)
     assert [(p, m) for p, m, _ in dirs] == [("d", 5 * 10**18 + offset)]
-    assert [(p, s, m, mode) for p, s, m, mode, _t, _i in files] == [
-        ("d/f", 10, 2 * 10**18 + offset, 0o640)
+    assert [(p, s, m, mode, fid) for p, s, m, mode, _t, _i, fid in files] == [
+        ("d/f", 10, 2 * 10**18 + offset, 0o640, "7")
     ]

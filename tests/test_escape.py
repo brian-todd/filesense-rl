@@ -123,10 +123,10 @@ LEFTOVERS = (
 
 def test_fork_bomb_is_stopped(sandbox_image: str) -> None:
     cfg = EnvConfig(command_timeout_s=3)
-    step, state = run_script(_spec(), ":(){ :|:& };:", cfg, image=sandbox_image)
-    assert step.duration_s < 3 + 5
+    res = run_script(_spec(), ":(){ :|:& };:", cfg, image=sandbox_image)
+    assert res.step.duration_s < 3 + 5
     # Either cleanup recovered the sandbox (tree intact) or the episode was torn down.
-    assert state is None or state == state_from_spec(_spec())
+    assert res.state is None or res.state == state_from_spec(_spec())
 
 
 def test_fork_bomb_leaves_long_lived_sandbox_clean(sandbox_image: str) -> None:

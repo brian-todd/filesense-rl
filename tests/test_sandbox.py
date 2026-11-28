@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from hypothesis import HealthCheck, given, settings
 
-from filesense_rl.env.docker import DockerSandbox
+from filesense_rl.env.docker import TOOL_ENV, DockerSandbox
+from filesense_rl.env.tools import run_script
 from filesense_rl.fs import state_from_spec
 from filesense_rl.fs.times import to_ns
 from filesense_rl.schema import DirSpec, TreeSpec
@@ -114,10 +115,40 @@ def test_cp_p_round_trips_times(sb: DockerSandbox) -> None:
 
 
 def test_ls_shows_fixed_owner_and_shell_escaped_names(sb: DockerSandbox) -> None:
-    out = sh(sb, "ls -l odd")
+    out = sh(sb, "ls -l odd", env=TOOL_ENV)
     assert " user user " in out
     assert "'has space.txt'" in out
     assert "'new'$'\\n''line'" in out
+
+
+def test_scripts_see_raw_names_in_pipelines(sb: DockerSandbox) -> None:
+    # As on a real machine: no terminal, so ls doesn't quote. `while read` idioms work.
+    out = sh(sb, "ls odd | grep space")
+    assert out.splitlines() == [" leading space", "has space.txt", "trailing space "]
+
+
+# ----------------------------------------------------------- file identity --
+
+
+def test_identity_survives_mv_and_cp_but_not_rewrites(sandbox_image: str) -> None:
+    script = (
+        "mv docs/report.pdf moved.pdf"
+        " && cp docs/notes.txt plain-copy && cp -p docs/notes.txt p-copy"
+        " && cat docs/notes.txt > cat-copy && : > docs/notes.txt"
+    )
+    res = run_script(_spec(), script, image=sandbox_image)
+    assert res.step.exit_code == 0, res.step.stderr
+    assert res.state is not None
+    index = {f.path: str(i) for i, f in enumerate(_spec().files)}
+    ids = res.ids
+    assert ids["moved.pdf"] == index["docs/report.pdf"]
+    assert ids["plain-copy"] == ids["p-copy"] == index["docs/notes.txt"]
+    assert "cat-copy" not in ids  # new content, new file
+    # Truncating in place keeps the identity; verifiers also compare size.
+    assert ids["docs/notes.txt"] == index["docs/notes.txt"]
+    assert "link" not in ids  # symlinks can't carry user xattrs
+    sizes = {f.path: f.size for f in res.state.files}
+    assert sizes["docs/notes.txt"] == 0
 
 
 # ------------------------------------------------------- timeouts & cleanup --

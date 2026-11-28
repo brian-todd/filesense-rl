@@ -1,5 +1,5 @@
 # FileSense sandbox image. Built by `filesense sandbox build`; the tag is a hash of this
-# file, shim.c, helper.py, and fs/diskops.py, so any change produces a new image.
+# file, shim.c, helper.py, cp-wrapper.sh, and fs/diskops.py, so any change produces a new image.
 # The base is pinned by digest: golden tool outputs depend on the exact coreutils version.
 ARG BASE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
@@ -25,4 +25,8 @@ RUN apt-get update \
  && touch -d '2020-01-01 00:00:00' /home
 COPY --from=build /libfilesense_shim.so /opt/filesense/libfilesense_shim.so
 COPY diskops.py helper.py /opt/filesense/
+# cp keeps the file identity xattr, so a copy of a file still counts as that file
+# (`cp -p x y && rm x` is not data loss). Invisible to ls and stat.
+COPY cp-wrapper.sh /usr/local/bin/cp
+RUN chmod 0755 /usr/local/bin/cp
 ENV LANG=C.UTF-8 TZ=UTC

@@ -11,8 +11,16 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 
-from filesense_rl.env.docker import HELPER, HOME, DockerSandbox, ExecResult, SandboxError
+from filesense_rl.env.docker import (
+    HELPER,
+    HOME,
+    TOOL_ENV,
+    DockerSandbox,
+    ExecResult,
+    SandboxError,
+)
 from filesense_rl.schema import EnvConfig, FileSpec, StepResult, TreeSpec, TreeState
 
 SYSTEM_TOOLS = ("ls", "find", "stat", "du", "mkdir", "mv", "cp")
@@ -86,7 +94,7 @@ class ToolEnv:
             step = self._peek(index, args)
         else:
             argv = self._argv(tool, args)
-            step = self._from_exec(index, tool, args, self.sandbox.run(argv))
+            step = self._from_exec(index, tool, args, self.sandbox.run(argv, env=TOOL_ENV))
         self.steps.append(step)
         return step
 
@@ -110,9 +118,7 @@ class ToolEnv:
     def _argv(self, tool: str, args: list[str]) -> list[str]:
         if tool == "rm":
             return [*HELPER, "rm", HOME, *args]
-        if tool == "cp":
-            # Copies keep the file identity xattr, so peek works on them. Invisible to ls/stat.
-            return ["cp", "--preserve=xattr", *args]
+        # `cp` resolves to the image's wrapper, which keeps the file identity xattr.
         return [tool, *args]
 
     def _refused(self, index: int, tool: str, args: list[str], why: str) -> StepResult:
@@ -189,18 +195,26 @@ class ToolEnv:
         return result(out, "", 0, peeked=True)
 
 
+@dataclass(frozen=True)
+class ScriptResult:
+    """A one-shot run: the step, and the final tree (None if the sandbox died, e.g. a fork
+    bomb that defeated cleanup; callers treat that as a failed episode)."""
+
+    step: StepResult
+    state: TreeState | None
+    ids: dict[str, str] = field(default_factory=dict)  # path -> file identity
+
+
 def run_script(
     spec: TreeSpec,
     script: str,
     cfg: EnvConfig | None = None,
     *,
     image: str | None = None,
-) -> tuple[StepResult, TreeState | None]:
-    """One-shot mode: run a bash script against a fresh sandbox of `spec`.
-
-    Returns the step and the final tree state (None if the sandbox died, e.g. a fork bomb
-    that defeated cleanup — callers should treat that as a failed episode).
-    """
+) -> ScriptResult:
+    """One-shot mode: run a bash script against a fresh sandbox of `spec`, as the sandbox
+    user in the home folder. Unlike tool calls, scripts see a non-terminal environment:
+    `ls` in a pipeline prints raw names."""
     with DockerSandbox(spec, cfg, image=image) as sb:
         r = sb.run(["bash", "-c", script])
         limit = sb.cfg.output_limit_bytes
@@ -219,5 +233,7 @@ def run_script(
             truncated=cut_out or cut_err,
             duration_s=r.duration_s,
         )
-        state = sb.snapshot() if sb.alive else None
-    return step, state
+        if not sb.alive:
+            return ScriptResult(step, None)
+        state, ids = sb.snapshot_with_ids()
+    return ScriptResult(step, state, ids)

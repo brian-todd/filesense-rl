@@ -43,9 +43,15 @@ def state_from_scan(dirs: list[DirEntry], files: list[FileEntry], offset_ns: int
         [DirState(path=p, mtime_ns=m - offset_ns) for p, m, _ino in dirs],
         [
             FileState(path=p, size=size, mtime_ns=m - offset_ns, mode=mode, symlink_to=target)
-            for p, size, m, mode, target, _ino in files
+            for p, size, m, mode, target, _ino, _id in files
         ],
     )
+
+
+def identities(files: list[FileEntry]) -> dict[str, str]:
+    """Path -> file identity (the spec file index tagged at materialization) for every
+    tagged regular file. `mv` keeps the tag, and so does the sandbox's `cp`."""
+    return {p: file_id for p, *_rest, file_id in files if file_id is not None}
 
 
 def snapshot(root: str | Path) -> TreeState:

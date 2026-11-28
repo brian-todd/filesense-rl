@@ -18,6 +18,7 @@ CONTEXT_FILES: dict[str, Path] = {
     "Dockerfile": SANDBOX_DIR / "Dockerfile",
     "shim.c": SANDBOX_DIR / "shim.c",
     "helper.py": SANDBOX_DIR / "helper.py",
+    "cp-wrapper.sh": SANDBOX_DIR / "cp-wrapper.sh",
     "diskops.py": Path(diskops.__file__),
 }
 
