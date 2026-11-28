@@ -18,6 +18,14 @@ _PENDING: dict[str, tuple[str, int]] = {
 _ORDER = ["gen", "materialize", "sandbox", "tasks", "sft", "eval"]
 
 
+def _count(text: str) -> int:
+    """argparse type for a count that may be zero but not negative."""
+    n = int(text)
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more, got {n}")
+    return n
+
+
 def _cmd_materialize(args: argparse.Namespace) -> int:
     from filesense_rl.fs import disk_usage, materialize, snapshot, state_from_spec
     from filesense_rl.schema import load_spec, spec_hash
@@ -88,7 +96,7 @@ def _cmd_tasks_check(args: argparse.Namespace) -> int:
     records = load_task_set(args.dir)
     if args.solver == "reference":
         records = [r for r in records if r.reference is not None]
-    records = records[: args.limit] if args.limit else records
+    records = records[: args.limit] if args.limit is not None else records
     solver = SOLVERS[args.solver]
     episodes = run_many([(r.spec, r.key, solver(r)) for r in records], workers=args.workers)
     by_family: dict[str, list[float]] = defaultdict(list)
@@ -146,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
 
             c.add_argument("--solver", choices=sorted(SOLVERS), default="oracle")
             c.add_argument("--workers", type=int, default=8, help="parallel sandboxes")
-            c.add_argument("--limit", type=int, help="only the first N tasks")
+            c.add_argument("--limit", type=_count, help="only the first N tasks")
             c.set_defaults(func=_cmd_tasks_check)
         elif name == "sandbox":
             help_text = "Build the sandbox image or remove leftover sandbox containers."

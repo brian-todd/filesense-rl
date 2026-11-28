@@ -95,3 +95,16 @@ def test_tasks_check(
     rows = [line.split() for line in report.splitlines()[2:]]
     assert len(rows) == 6
     assert all(row[2] == "1.000" for row in rows)
+
+
+def test_tasks_check_limit(
+    tmp_path: Path, sandbox_image: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "set"
+    assert main(["tasks", "gen", "--n", "3", "--out", str(out)]) == 0
+    capsys.readouterr()
+    assert main(["tasks", "check", str(out), "--limit", "0"]) == 0
+    assert "solver oracle: 0 tasks" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["tasks", "check", str(out), "--limit", "-1"])
+    assert "must be 0 or more" in capsys.readouterr().err
