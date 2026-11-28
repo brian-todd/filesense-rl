@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel
+from filesense_rl.schema.base import SpecModel
 
 
-class Persona(BaseModel):
+class Persona(SpecModel):
     id: str
     archetype: Literal[
         "student", "developer", "photographer", "small_business", "parent", "researcher"

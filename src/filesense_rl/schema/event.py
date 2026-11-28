@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel
+from filesense_rl.schema.base import SpecModel
 
 
-class Event(BaseModel):
+class Event(SpecModel):
     id: str
     type: Literal[
         "trip",

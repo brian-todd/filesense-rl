@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Literal, Self
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
+from filesense_rl.schema.base import SpecModel
 from filesense_rl.schema.doctype import DocType
 from filesense_rl.schema.event import Event
 from filesense_rl.schema.paths import ancestors, check_rel_path, check_symlink_target
@@ -15,13 +16,13 @@ from filesense_rl.schema.persona import Persona
 MAX_MODE = 0o777
 
 
-class ContentPointer(BaseModel):
+class ContentPointer(SpecModel):
     source: Literal["rvl_cdip", "cord", "pdfa", "vist", "yfcc", "stack_v2", "fma", "synthetic"]
     key: str  # row index / id within the source
     render: Literal["text", "image", "both"] = "text"
 
 
-class HiddenLabels(BaseModel):
+class HiddenLabels(SpecModel):
     event_id: str | None
     doc_type: DocType  # fixed taxonomy enum
     is_final: bool | None  # for version families
@@ -33,7 +34,7 @@ class HiddenLabels(BaseModel):
     description: str  # one line, for leak checks and debugging
 
 
-class FileSpec(BaseModel):
+class FileSpec(SpecModel):
     path: str  # relative to the tree root
     size: int  # logical bytes (sparse on disk)
     mtime: datetime
@@ -41,7 +42,9 @@ class FileSpec(BaseModel):
     atime: datetime
     mode: int = 0o644
     symlink_to: str | None = None
-    xattrs: dict[str, str] = {}  # where-from URL, EXIF summary (metadata level 3)
+    xattrs: dict[str, str] = Field(
+        default_factory=dict
+    )  # where-from URL, EXIF summary (metadata level 3)
     hidden: HiddenLabels
     content: ContentPointer | None
 
@@ -87,7 +90,7 @@ class FileSpec(BaseModel):
         return self.symlink_to is not None
 
 
-class TreeSpec(BaseModel):
+class TreeSpec(SpecModel):
     seed: int
     generator_version: str
     persona: Persona
