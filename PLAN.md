@@ -33,7 +33,7 @@ Every design choice below protects one thing: an answer key you can trust.
 6. **Destructive mistakes cost more than unfinished work.** The rewards encode this, and tests enforce it.
 7. **No third-party data in git.** The repo holds download scripts and content pointers. Contents are fetched into the data root, `/data/projects/filesense-rl`, outside the repository.
 
-**Stack:** Python 3.15, `uv`, pydantic v2 for schemas, pytest + hypothesis, ruff, ty (type checking), GitHub Actions CI. Docker for the sandbox (bubblewrap optional on Linux). `datasets` and `huggingface_hub` for adapters. Hugging Face TRL for SFT and GRPO; Unsloth optional. Faker for synthetic names and addresses.
+**Stack:** Python 3.15, `uv`, pydantic v2 for schemas, pytest + hypothesis, ruff, ty (type checking), GitHub Actions CI. Docker for the sandbox (bubblewrap optional on Linux), with a small C `LD_PRELOAD` shim inside the sandbox image. `datasets` and `huggingface_hub` for adapters. Hugging Face TRL for SFT and GRPO; Unsloth optional. Faker for synthetic names and addresses.
 
 ## Repository layout
 
@@ -61,6 +61,7 @@ filesense-rl/
 │   │   └── resolve.py       # ContentPointer -> bytes or text, lazy + cached
 │   ├── fs/                  # materialize spec -> disk; snapshot disk -> state
 │   ├── env/                 # sandbox runner, tool API, read_mode enforcement
+│   │   └── sandbox/         # image: Dockerfile, C time/stat shim, in-container helper
 │   ├── tasks/               # task families + answer-key builders
 │   ├── rewards/             # verifiers and reward functions
 │   ├── solvers/             # scripted oracle solvers (SFT source)
@@ -137,6 +138,7 @@ class DirSpec(SpecModel):
 class TreeSpec(SpecModel):
     seed: int
     generator_version: str
+    now: datetime | None = None      # the tree's present; None = newest timestamp, filled on validation
     persona: Persona
     events: list[Event]
     dirs: list[DirSpec]              # every directory, including implicit parents; bare strings accepted
@@ -157,6 +159,23 @@ class DirState(SpecModel):           # frozen
 class TreeState(SpecModel):          # frozen, sorted by path, comparable with ==
     dirs: tuple[DirState, ...]
     files: tuple[FileState, ...]
+
+# Environment config (mirrors the YAML env: section) and the record of one tool call.
+class EnvConfig(SpecModel):          # fields as in the env: section of the config below
+    ...
+
+class StepResult(SpecModel):
+    index: int
+    tool: str                        # ls | find | stat | du | mkdir | mv | cp | rm | peek | bash
+    argv: list[str]
+    stdout: str
+    stderr: str
+    exit_code: int | None            # None if killed or never run
+    timed_out: bool = False
+    truncated: bool = False
+    refused: str | None = None       # step limit, forbidden flag, read_mode, budget
+    peeked: bool = False             # a peek that returned content
+    duration_s: float = 0.0
 
 class Task(SpecModel):
     id: str
@@ -179,12 +198,12 @@ class AnswerKey(SpecModel):
 
 - **Paths** (files and dirs): relative, NFC-normalized, valid UTF-8, no NUL, no empty, `.` or `..` components, each component ≤ 255 bytes.
 - **Tree consistency:** unique paths, no path is both a file and a dir, and `dirs` lists every ancestor of every file and dir.
-- **Timestamps:** timezone-aware, normalized to UTC. Every timestamp in a tree (file mtime/ctime/atime, dir mtime) lies within a 30-year lookback of the tree's newest timestamp.
+- **Timestamps:** timezone-aware, normalized to UTC. Every timestamp in a tree (file mtime/ctime/atime, dir mtime) is at or before the tree's `now` and within a 30-year lookback of it. `now` defaults to the newest timestamp; a tree with no timestamps needs an explicit one.
 - **Dir mtimes:** a dir without an explicit mtime gets its newest child's (bottom-up). An empty dir needs an explicit one.
 - **Mode:** permission bits only, `0..0o777`.
 - **Symlinks:** `size` is 0 and `mode` is ignored (Linux can't chmod a symlink). The target is relative, may dangle, and must not lexically escape the root.
 
-**What reaches disk:** names, sizes (sparse), file modes, file mtime/atime, dir mtimes, and symlinks. `ctime` is spec-only (the kernel stamps it), so renderers show it from the spec and snapshots never compare it; atime is written but not compared, since reads can change it. `xattrs` are not materialized yet. Dir modes are a fixed 0755 and are not part of the spec.
+**What reaches disk:** names, sizes (sparse), file modes, file mtime/atime, dir mtimes, and symlinks. `ctime` can't be set (the kernel stamps it), so snapshots never compare it; in the sandbox, the shim shows the spec ctime for untouched files. atime is written but not compared. `xattrs` are not materialized yet. Dir modes are a fixed 0755 and are not part of the spec.
 
 `spec_hash()` is SHA-256 over key-sorted canonical JSON.
 
@@ -230,6 +249,11 @@ env:
   read_budget: 8
   sample_strategy: stratified     # sequential | random | stratified | agent
   peek_render: text               # text = caption/OCR/tags; image = thumbnail
+  output_limit_bytes: 8192        # per stream, per step; cut at a line boundary
+  memory_mb: 256                  # container limits
+  pids_limit: 64
+  cpus: 1.0
+  tree_tmpfs_mb: 64               # real bytes for the tree; sparse files cost ~nothing
 
 rewards:
   peek_cost: 0.02
@@ -249,8 +273,21 @@ Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL 
    - *Done when:* `filesense --help` runs and CI is green on an empty test suite.
 1. **Tree spec, materializer, snapshot.** *(Done.)* Write a `TreeSpec` to disk as sparse files (`truncate` for size, `os.utime` for timestamps, symlinks, modes, dir mtimes). Snapshot a directory back into a `TreeState` of files `(path, size, mtime, mode, symlink target)` and dirs `(path, mtime)`.
    - *Done when:* a hand-written 10,000-file spec with \~500 GB logical size materializes in under 50 MB of real disk; snapshot equals spec; hypothesis round-trip tests pass.
-2. **Sandbox and tool API.** Docker runner for one-shot bash scripts and for multi-turn tools: `ls`, `find`, `stat`, `du`, `mkdir`, `mv`, `cp`, `rm` (moves to a trash folder), and `peek`. Output formats match real `ls -l` / `stat`. Step limit and per-command timeout.
+2. **Sandbox and tool API.** *(Done.)* Docker runner for one-shot bash scripts and for multi-turn tools: `ls`, `find`, `stat`, `du`, `mkdir`, `mv`, `cp`, `rm` (moves to a trash folder), and `peek`. Output formats match real `ls -l` / `stat`. Step limit and per-command timeout.
    - *Done when:* escape tests pass (writes outside the root fail, network fails, fork bombs time out), and tool outputs match golden files.
+   - *As built:*
+     - **Container:** one per episode, with the tree on a container-local, size-capped `noatime` tmpfs at `/home/user`. Nothing on the host is writable. No network or IPC, read-only root filesystem, no capabilities, `no-new-privileges`, pids/memory/cpu limits, and tini as PID 1. Commands run as uid 1000 (`user`).
+     - **Time frame:** the tree is written shifted into real time (disk = spec + offset), so timestamps the kernel assigns stay consistent. A C `LD_PRELOAD` shim shifts what the model observes back to the spec frame:
+       - the clock starts at `TreeSpec.now` and advances;
+       - stat/statx times on the tree drop the offset, and explicit `touch -d`-style times gain it;
+       - untouched files show the spec ctime;
+       - sparse files report full blocks and dirs report 4096 bytes.
+
+       Files outside the tree are left alone. Snapshots and verifiers read raw disk values and subtract the offset exactly.
+     - **Cleanup:** each command runs under `timeout -s KILL`, then a builtin `kill -9 -1` removes every leftover user process (background jobs, setsid escapes, fork bombs) before the exec returns.
+     - **Tools:** real GNU programs called with an argv, never a shell. `find`'s write/exec actions are refused. `rm` moves operands to `~/.Trash/` with GNU-matching messages. `peek` resolves file identity (preserved by `mv` and the `cp` tool), refuses in `read_mode: none`, enforces `read_budget` in `sample` mode, and is unlimited in `full`. Until Phase 5 binds content, it has nothing to show.
+     - **Determinism:** output is `LANG=C.UTF-8`, `TZ=UTC`, `QUOTING_STYLE=shell-escape`, with GNU output for every persona. Golden transcripts normalize only the tmpfs device number.
+     - **Performance:** about 2 s to start a sandbox and write a small tree, and about 0.1 s per tool call.
 3. **Metadata command tasks.** A simple template tree generator (no personas yet), task families A–F from the Task families section, a scripted oracle solver for each, and state verifiers.
    - *Done when:* the oracle scores 1.0 on 1,000 random tasks, a no-op scores 0, and "delete everything" scores below the no-op.
 4. **Life simulator.** Sample a persona, expand it into a timeline with the LLM (cached, schema-validated JSON), apply event → file emission rules, add noise, and calibrate tree shape against target size/depth/files-per-folder distributions.
@@ -356,3 +393,14 @@ None of these block Phases 0–3. Make each call before the phase that needs it.
 - [ ] **Findability evaluator:** the model being trained, a frozen copy of it, or a larger model. A frozen copy is cheapest; a larger model is harder to game.
 - [ ] **Held-out split:** which archetypes and naming styles never appear in training.
 - [ ] **Real-drive test set:** which of your folders to scan, and which teacher labels them.
+
+## Deferred items
+
+Optional work deliberately left out of the phases above. Pick up only when a phase needs it.
+
+- **Unsafe local runner:** run commands without the sandbox, behind an explicit flag (the README promises this). Optional, near the end.
+- **Sandbox throughput:** a pool of warm containers, if GRPO rollouts across GPUs are bottlenecked on the ~2 s sandbox start.
+- **bubblewrap backend** (`env.sandbox: bwrap`).
+- **BSD-style output for macOS personas,** and a `/Users/<name>` home.
+- **A `cd` tool:** tools resolve paths relative to `~` today.
+- **YAML config loading** (adds `pyyaml`): `EnvConfig` is built in code until then.

@@ -19,8 +19,13 @@ Generated data (caches, materialized trees, downloaded content) lives outside th
 
 ## Safety
 
-The environment runs **model-written shell commands**. It is designed to run them inside a Docker
-sandbox with no network, and will run them without the sandbox only behind an explicit flag.
+The environment runs **model-written shell commands**. They run inside a Docker sandbox with no
+network, a read-only root filesystem, no capabilities, and process/memory limits; only the
+episode's tree (a tmpfs inside the container) is writable. Running without the sandbox is not
+supported yet and will only ever be available behind an explicit flag.
+
+The sandbox needs Docker and Linux ≥ 6.6. Build its image once with `uv run filesense sandbox
+build` (it pulls a pinned Debian base); `uv run filesense sandbox gc` removes leftover containers.
 
 ## Data
 
