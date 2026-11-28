@@ -6,6 +6,7 @@ import os
 import stat
 from pathlib import Path
 
+from filesense_rl.fs.diskops import DirEntry, FileEntry, scan
 from filesense_rl.fs.times import to_ns
 from filesense_rl.schema import DirState, FileState, TreeSpec, TreeState
 
@@ -36,45 +37,23 @@ def state_from_spec(spec: TreeSpec) -> TreeState:
     return _canonical(dirs, files)
 
 
+def state_from_scan(dirs: list[DirEntry], files: list[FileEntry], offset_ns: int = 0) -> TreeState:
+    """Convert raw scan records (disk-frame times) into spec-frame state."""
+    return _canonical(
+        [DirState(path=p, mtime_ns=m - offset_ns) for p, m, _ino in dirs],
+        [
+            FileState(path=p, size=size, mtime_ns=m - offset_ns, mode=mode, symlink_to=target)
+            for p, size, m, mode, target, _ino in files
+        ],
+    )
+
+
 def snapshot(root: str | Path) -> TreeState:
     """Snapshot every entry under `root` (excluding root itself).
 
     Raises ValueError on entries a spec can't describe (FIFOs, sockets, devices).
     """
-    dirs: list[DirState] = []
-    files: list[FileState] = []
-    stack: list[tuple[str, str]] = [(os.fspath(root), "")]
-    while stack:
-        abs_dir, rel_dir = stack.pop()
-        with os.scandir(abs_dir) as it:
-            for entry in it:
-                rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
-                st = entry.stat(follow_symlinks=False)
-                if stat.S_ISLNK(st.st_mode):
-                    files.append(
-                        FileState(
-                            path=rel,
-                            size=0,
-                            mtime_ns=st.st_mtime_ns,
-                            mode=None,
-                            symlink_to=os.readlink(entry.path),
-                        )
-                    )
-                elif stat.S_ISDIR(st.st_mode):
-                    dirs.append(DirState(path=rel, mtime_ns=st.st_mtime_ns))
-                    stack.append((entry.path, rel))
-                elif stat.S_ISREG(st.st_mode):
-                    files.append(
-                        FileState(
-                            path=rel,
-                            size=st.st_size,
-                            mtime_ns=st.st_mtime_ns,
-                            mode=stat.S_IMODE(st.st_mode),
-                        )
-                    )
-                else:
-                    raise ValueError(f"unsupported file type at {rel!r}: {oct(st.st_mode)}")
-    return _canonical(dirs, files)
+    return state_from_scan(*scan(os.fspath(root)))
 
 
 def disk_usage(root: str | Path) -> int:
