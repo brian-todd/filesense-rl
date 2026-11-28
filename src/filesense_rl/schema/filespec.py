@@ -15,7 +15,7 @@ from filesense_rl.schema.paths import ancestors, check_rel_path, check_symlink_t
 from filesense_rl.schema.persona import Persona
 
 MAX_MODE = 0o777
-# Every timestamp in a tree lies within this window of the tree's newest timestamp.
+# Every timestamp in a tree lies within this window before the tree's `now`.
 MAX_LOOKBACK = timedelta(days=30 * 365 + 8)  # 30 years, counting leap days
 
 
@@ -115,10 +115,18 @@ class DirSpec(SpecModel):
 class TreeSpec(SpecModel):
     seed: int
     generator_version: str
+    # The tree's present moment: the sandbox clock reads this, and `find -mtime` / `ls -l`
+    # measure against it. None = the newest timestamp in the tree, filled in on validation.
+    now: datetime | None = None
     persona: Persona
     events: list[Event]
     dirs: list[DirSpec]  # every directory, including implicit parents
     files: list[FileSpec]
+
+    @field_validator("now")
+    @classmethod
+    def _utc_now(cls, v: datetime | None) -> datetime | None:
+        return None if v is None else _aware_utc(v)
 
     @field_validator("dirs", mode="before")
     @classmethod
@@ -150,17 +158,30 @@ class TreeSpec(SpecModel):
                 if parent not in dirs:
                     raise ValueError(f"parent dir {parent!r} of {path!r} is missing from dirs")
         self._fill_dir_mtimes()
-        self._check_lookback()
+        self._fill_now_and_check_window()
         return self
 
-    def _check_lookback(self) -> None:
+    def _fill_now_and_check_window(self) -> None:
+        """Default `now` to the newest timestamp; every timestamp must lie in the 30 years
+        up to and including `now`."""
         stamps = [d.mtime for d in self.dirs if d.mtime is not None]
         for f in self.files:
             stamps += (f.mtime, f.ctime, f.atime)
-        if stamps and max(stamps) - min(stamps) > MAX_LOOKBACK:
+        if self.now is None:
+            if not stamps:
+                raise ValueError("a tree with no timestamps needs an explicit now")
+            self.now = max(stamps)
+        if not stamps:
+            return
+        newest, oldest = max(stamps), min(stamps)
+        if newest > self.now:
             raise ValueError(
-                f"timestamps span {min(stamps).isoformat()} .. {max(stamps).isoformat()}, "
-                f"more than the {MAX_LOOKBACK.days}-day (30-year) lookback"
+                f"timestamp {newest.isoformat()} is after the tree's now {self.now.isoformat()}"
+            )
+        if self.now - oldest > MAX_LOOKBACK:
+            raise ValueError(
+                f"timestamp {oldest.isoformat()} is more than the {MAX_LOOKBACK.days}-day "
+                f"(30-year) lookback before now {self.now.isoformat()}"
             )
 
     def _fill_dir_mtimes(self) -> None:

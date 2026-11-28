@@ -204,3 +204,29 @@ def test_timestamps_must_fit_30_year_lookback() -> None:
             tree([file("new", mtime=T0), file("old", **overrides)])
     with pytest.raises(ValidationError, match="30-year"):
         tree([file("d/f", mtime=T0)], dirs=[DirSpec(path="d", mtime=too_old)])
+
+
+def test_now_defaults_to_newest_timestamp() -> None:
+    spec = tree([file("a", mtime=T0 - timedelta(days=3), atime=T0 + timedelta(hours=1))])
+    assert spec.now == T0 + timedelta(hours=1)
+
+
+def test_explicit_now_must_not_precede_timestamps() -> None:
+    later = T0 + timedelta(days=10)
+    assert tree([file("a")], now=later).now == later
+    with pytest.raises(ValidationError, match="after the tree's now"):
+        tree([file("a")], now=T0 - timedelta(seconds=1))
+
+
+def test_lookback_is_measured_from_now() -> None:
+    now = T0 + timedelta(days=365)
+    # The window ends at `now`, not at the newest file timestamp (T0).
+    tree([file("a", mtime=T0 - MAX_LOOKBACK + timedelta(days=366))], now=now)
+    with pytest.raises(ValidationError, match="30-year"):
+        tree([file("a", mtime=T0 - MAX_LOOKBACK + timedelta(days=364))], now=now)
+
+
+def test_empty_tree_needs_explicit_now() -> None:
+    with pytest.raises(ValidationError, match="explicit now"):
+        tree([])
+    assert tree([], now=T0).now == T0

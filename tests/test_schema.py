@@ -3,7 +3,7 @@ from pydantic import ValidationError
 
 from filesense_rl.schema import DocType, TreeSpec
 
-from .factories import file, tree
+from .factories import T0, file, tree
 
 
 def test_doctype_taxonomy_size() -> None:
@@ -21,7 +21,7 @@ def test_unknown_fields_rejected() -> None:
     data["files"][0]["sizee"] = 5  # typo
     with pytest.raises(ValidationError, match="sizee"):
         TreeSpec.model_validate(data)
-    data = tree([]).model_dump(mode="json")
+    data = tree([], now=T0).model_dump(mode="json")
     data["persona"]["tidyness"] = 0.3
     with pytest.raises(ValidationError, match="tidyness"):
         TreeSpec.model_validate(data)

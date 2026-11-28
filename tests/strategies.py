@@ -32,18 +32,20 @@ random_names = (
 
 names = st.one_of(st.sampled_from(AWKWARD_NAMES), random_names)
 
-# Trees are anchored at a "newest" moment between 2000 and 2100.
-anchors = st.datetimes(min_value=datetime(2000, 1, 1), max_value=datetime(2100, 1, 1))
+# Each tree's `now` is drawn between 2000 and 2100.
+anchors = st.datetimes(
+    min_value=datetime(2000, 1, 1), max_value=datetime(2100, 1, 1), timezones=st.just(UTC)
+)
 
 
-def timestamps_before(anchor: datetime) -> st.SearchStrategy[datetime]:
-    """Aware microsecond-precision datetimes in several zones, inside the 30-year lookback.
-
-    The bounds are naive (local to the drawn zone), so a day of margin absorbs UTC offsets.
-    """
+def timestamps_before(now: datetime) -> st.SearchStrategy[datetime]:
+    """Aware microsecond-precision datetimes in several zones, inside the 30-year lookback
+    before `now`. The bounds are naive (local to the drawn zone), so a day of margin at each
+    end absorbs UTC offsets."""
+    naive_now = now.replace(tzinfo=None)
     return st.datetimes(
-        min_value=anchor - MAX_LOOKBACK + timedelta(days=1),
-        max_value=anchor,
+        min_value=naive_now - MAX_LOOKBACK + timedelta(days=1),
+        max_value=naive_now - timedelta(days=1),
         timezones=st.sampled_from(_ZONES),
     )
 
@@ -54,7 +56,8 @@ def _join(parent: str, name: str) -> str:
 
 @st.composite
 def tree_specs(draw: st.DrawFn, max_dirs: int = 8, max_files: int = 20) -> TreeSpec:
-    timestamps = timestamps_before(draw(anchors))
+    now = draw(anchors)
+    timestamps = timestamps_before(now)
     used: set[str] = set()
     dirs: list[str] = []
     for _ in range(draw(st.integers(0, max_dirs))):
@@ -107,6 +110,8 @@ def tree_specs(draw: st.DrawFn, max_dirs: int = 8, max_files: int = 20) -> TreeS
     return TreeSpec(
         seed=draw(st.integers(0, 2**32)),
         generator_version="hypothesis",
+        # Explicit now, or derived from the newest timestamp (needs at least one timestamp).
+        now=now if draw(st.booleans()) or not (dirs or files) else None,
         persona=persona(),
         events=[],
         dirs=dir_specs,

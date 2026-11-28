@@ -85,7 +85,7 @@ def test_empty_dirs_and_empty_tree(tmp_path: Path) -> None:
     t = datetime(2019, 9, 9, tzinfo=UTC)
     spec = tree([], dirs=["a", DirSpec(path="a/b", mtime=t), DirSpec(path="c", mtime=t)])
     assert snapshot(materialize(spec, tmp_path / "t")) == state_from_spec(spec)
-    empty = tree([])
+    empty = tree([], now=t)
     assert snapshot(materialize(empty, tmp_path / "e")) == state_from_spec(empty)
 
 
@@ -104,7 +104,7 @@ def test_refuses_non_empty_root(tmp_path: Path) -> None:
 def test_refuses_file_root(tmp_path: Path) -> None:
     (tmp_path / "f").write_text("x")
     with pytest.raises(NotADirectoryError):
-        materialize(tree([]), tmp_path / "f")
+        materialize(tree([], now=datetime(2020, 1, 1, tzinfo=UTC)), tmp_path / "f")
 
 
 def test_snapshot_detects_drift(tmp_path: Path) -> None:

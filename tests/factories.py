@@ -73,12 +73,17 @@ def persona() -> Persona:
 
 
 def tree(
-    files: list[FileSpec], dirs: Sequence[str | DirSpec] | None = None, seed: int = 0
+    files: list[FileSpec],
+    dirs: Sequence[str | DirSpec] | None = None,
+    seed: int = 0,
+    now: datetime | None = None,
 ) -> TreeSpec:
-    """Build a spec; bare-string dirs get their mtime derived from their children."""
+    """Build a spec; bare-string dirs get their mtime derived from their children, and
+    `now` defaults to the newest timestamp."""
     return TreeSpec(
         seed=seed,
         generator_version="test",
+        now=now,
         persona=persona(),
         events=[],
         dirs=[DirSpec(path=d) if isinstance(d, str) else d for d in dirs or []],
