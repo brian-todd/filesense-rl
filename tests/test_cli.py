@@ -16,7 +16,7 @@ def test_help_runs(capsys: pytest.CaptureFixture[str]) -> None:
         main(["--help"])
     assert exc.value.code == 0
     out = capsys.readouterr().out
-    for command in ("gen", "materialize", "tasks", "sft", "eval"):
+    for command in ("gen", "materialize", "sandbox", "tasks", "sft", "eval"):
         assert command in out
 
 
@@ -55,3 +55,43 @@ def test_sandbox_build(sandbox_image: str, capsys: pytest.CaptureFixture[str]) -
     # (`sandbox gc` isn't exercised here: it would kill any live sandbox on the machine.)
     assert main(["sandbox", "build"]) == 0
     assert capsys.readouterr().out.strip() == sandbox_image
+
+
+def test_tasks_gen_is_deterministic_and_loads_back(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from filesense_rl.tasks.build import generate
+    from filesense_rl.tasks.store import load_task_set
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for out in (a, b):
+        assert main(["tasks", "gen", "--n", "12", "--seed", "3", "--out", str(out)]) == 0
+    assert "wrote 12 tasks" in capsys.readouterr().out
+    files = sorted(p.relative_to(a) for p in a.rglob("*") if p.is_file())
+    assert files == sorted(p.relative_to(b) for p in b.rglob("*") if p.is_file())
+    for rel in files:
+        assert (a / rel).read_bytes() == (b / rel).read_bytes()
+    loaded = load_task_set(a)
+    assert loaded == list(generate(3, 12))
+    # A second run into the same directory is refused.
+    assert main(["tasks", "gen", "--n", "2", "--out", str(a)]) == 1
+    assert "not empty" in capsys.readouterr().err
+
+
+def test_tasks_gen_rejects_unknown_family(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["tasks", "gen", "--families", "A,Z"]) == 1
+    assert "unknown families ['Z']" in capsys.readouterr().err
+
+
+def test_tasks_check(
+    tmp_path: Path, sandbox_image: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "set"
+    assert main(["tasks", "gen", "--n", "6", "--seed", "1", "--out", str(out)]) == 0
+    capsys.readouterr()
+    assert main(["tasks", "check", str(out), "--solver", "oracle", "--workers", "6"]) == 0
+    report = capsys.readouterr().out
+    assert "solver oracle: 6 tasks" in report
+    rows = [line.split() for line in report.splitlines()[2:]]
+    assert len(rows) == 6
+    assert all(row[2] == "1.000" for row in rows)

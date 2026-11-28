@@ -12,7 +12,6 @@ from filesense_rl import __version__
 # Subcommands not built yet, mapped to the PLAN.md phase that delivers them.
 _PENDING: dict[str, tuple[str, int]] = {
     "gen": ("Generate a TreeSpec from a config and seed.", 4),
-    "tasks": ("Emit tasks and answer keys for a TreeSpec.", 3),
     "sft": ("Render SFT trajectories.", 8),
     "eval": ("Run the eval harness.", 9),
 }
@@ -55,6 +54,57 @@ def _cmd_sandbox(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_tasks_gen(args: argparse.Namespace) -> int:
+    from filesense_rl.tasks.build import FAMILIES, generate
+    from filesense_rl.tasks.store import DEFAULT_ROOT, save_task_set
+
+    families = args.families.split(",") if args.families else sorted(FAMILIES)
+    unknown = [f for f in families if f not in FAMILIES]
+    if unknown:
+        print(f"filesense tasks gen: unknown families {unknown}", file=sys.stderr)
+        return 1
+    out = args.out or DEFAULT_ROOT / f"seed{args.seed}-n{args.n}-{''.join(families)}"
+    meta = {"seed": args.seed, "n": args.n, "families": families}
+    try:
+        count = save_task_set(generate(args.seed, args.n, families), out, meta)
+    except FileExistsError as e:
+        print(f"filesense tasks gen: {e}", file=sys.stderr)
+        return 1
+    print(f"wrote {count} tasks to {out}")
+    return 0
+
+
+def _cmd_tasks_check(args: argparse.Namespace) -> int:
+    from collections import defaultdict
+
+    from filesense_rl.env.episode import run_many
+    from filesense_rl.env.image import docker_available
+    from filesense_rl.solvers.baselines import SOLVERS
+    from filesense_rl.tasks.store import load_task_set
+
+    if not docker_available():
+        print("filesense tasks check: Docker is not available", file=sys.stderr)
+        return 1
+    records = load_task_set(args.dir)
+    if args.solver == "reference":
+        records = [r for r in records if r.reference is not None]
+    records = records[: args.limit] if args.limit else records
+    solver = SOLVERS[args.solver]
+    episodes = run_many([(r.spec, r.key, solver(r)) for r in records], workers=args.workers)
+    by_family: dict[str, list[float]] = defaultdict(list)
+    fails: dict[str, int] = defaultdict(int)
+    for r, e in zip(records, episodes, strict=True):
+        by_family[r.task.family].append(e.score.reward)
+        fails[r.task.family] += e.score.hard_fail is not None
+    print(f"solver {args.solver}: {len(records)} tasks")
+    print(f"{'family':<8}{'tasks':>7}{'mean':>9}{'min':>9}{'max':>9}{'hard fails':>12}")
+    for fam in sorted(by_family):
+        xs = by_family[fam]
+        mean = sum(xs) / len(xs)
+        print(f"{fam:<8}{len(xs):>7}{mean:>9.3f}{min(xs):>9.3f}{max(xs):>9.3f}{fails[fam]:>12}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="filesense",
@@ -76,6 +126,28 @@ def build_parser() -> argparse.ArgumentParser:
                 help="skip snapshotting the result and comparing it to the spec",
             )
             p.set_defaults(func=_cmd_materialize)
+        elif name == "tasks":
+            help_text = "Generate task sets, or score a solver on one in the sandbox."
+            p = sub.add_parser(name, help=help_text, description=help_text)
+            tsub = p.add_subparsers(dest="action", metavar="ACTION", required=True)
+            g = tsub.add_parser("gen", help="generate a task set (one template tree per task)")
+            g.add_argument("--n", type=int, default=1000, help="number of tasks (default 1000)")
+            g.add_argument("--seed", type=int, default=0)
+            g.add_argument("--families", help="comma-separated letters (default: all)")
+            g.add_argument(
+                "--out",
+                type=Path,
+                help="output dir (default /data/projects/filesense-rl/tasks/<name>)",
+            )
+            g.set_defaults(func=_cmd_tasks_gen)
+            c = tsub.add_parser("check", help="run a solver on a task set and report rewards")
+            c.add_argument("dir", type=Path, help="task set directory")
+            from filesense_rl.solvers.baselines import SOLVERS
+
+            c.add_argument("--solver", choices=sorted(SOLVERS), default="oracle")
+            c.add_argument("--workers", type=int, default=8, help="parallel sandboxes")
+            c.add_argument("--limit", type=int, help="only the first N tasks")
+            c.set_defaults(func=_cmd_tasks_check)
         elif name == "sandbox":
             help_text = "Build the sandbox image or remove leftover sandbox containers."
             p = sub.add_parser(name, help=help_text, description=help_text)
