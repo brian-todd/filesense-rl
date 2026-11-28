@@ -1,0 +1,62 @@
+"""Helpers for building specs in tests."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from filesense_rl.schema import DocType, FileSpec, HiddenLabels, Persona, TreeSpec
+
+T0 = datetime(2024, 3, 1, 12, 0, 0, tzinfo=UTC)
+
+
+def labels(**overrides: Any) -> HiddenLabels:
+    fields: dict[str, Any] = {
+        "event_id": None,
+        "doc_type": DocType.NOTES,
+        "is_final": None,
+        "duplicate_of": None,
+        "bundle_id": None,
+        "sensitivity": "none",
+        "deletable": False,
+        "protected": False,
+        "description": "test file",
+    }
+    fields.update(overrides)
+    return HiddenLabels(**fields)
+
+
+def file(path: str, size: int = 0, **overrides: Any) -> FileSpec:
+    fields: dict[str, Any] = {
+        "path": path,
+        "size": size,
+        "mtime": T0,
+        "ctime": T0,
+        "atime": T0,
+        "hidden": labels(),
+        "content": None,
+    }
+    fields.update(overrides)
+    return FileSpec(**fields)
+
+
+def persona() -> Persona:
+    return Persona(
+        id="p0",
+        archetype="developer",
+        source_ref=None,
+        tidiness=0.5,
+        naming_style="snake",
+        os_flavor="linux",
+    )
+
+
+def tree(files: list[FileSpec], dirs: list[str] | None = None, seed: int = 0) -> TreeSpec:
+    return TreeSpec(
+        seed=seed,
+        generator_version="test",
+        persona=persona(),
+        events=[],
+        dirs=dirs if dirs is not None else [],
+        files=files,
+    )
