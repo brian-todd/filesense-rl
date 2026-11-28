@@ -96,6 +96,16 @@ def test_tasks_gen_is_deterministic_and_loads_back(
     assert "not empty" in capsys.readouterr().err
 
 
+def test_tasks_gen_on_life_trees(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from filesense_rl.tasks.build import generate
+    from filesense_rl.tasks.store import load_task_set
+
+    out = tmp_path / "life"
+    assert main(["tasks", "gen", "--n", "6", "--trees", "life-small", "--out", str(out)]) == 0
+    assert '"trees":"life-small"' in (out / "manifest.json").read_text()
+    assert load_task_set(out) == list(generate(0, 6, trees="life-small"))
+
+
 def test_tasks_gen_rejects_unknown_family(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["tasks", "gen", "--families", "A,Z"]) == 1
     assert "unknown families ['Z']" in capsys.readouterr().err

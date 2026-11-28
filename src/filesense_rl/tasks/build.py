@@ -1,4 +1,7 @@
-"""Build tasks: a template tree per task, a family, and the first template that fits.
+"""Build tasks: a fresh tree per task, a family, and the first task template that fits.
+
+Trees come from the Phase 3 template generator ("template", the default) or the life
+simulator's small preset ("life-small"), which fits the one-shot listing prompt.
 
 Task i of a run depends only on (seed, i), so runs are reproducible and any slice of a
 run can be regenerated on its own.
@@ -9,10 +12,11 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
-from filesense_rl.emit.template import TemplateConfig, template_tree
+from filesense_rl.emit.life import PRESETS, life_tree
+from filesense_rl.emit.template import template_tree
 from filesense_rl.schema import AnswerKey, Task, TreeSpec, check_key, spec_hash
 from filesense_rl.tasks import cleanup, effect, inverse, organize, qa, safety
 from filesense_rl.tasks.common import Template
@@ -24,6 +28,11 @@ FAMILIES: dict[str, list[Template]] = {
     "D": effect.TEMPLATES,
     "E": inverse.TEMPLATES,
     "F": safety.TEMPLATES,
+}
+
+TREES: dict[str, Callable[[int], TreeSpec]] = {
+    "template": template_tree,
+    "life-small": lambda seed: life_tree(seed, PRESETS["small"]),
 }
 
 MAX_ATTEMPTS = 50  # fresh trees to try before giving up on a task
@@ -78,10 +87,11 @@ def build_on(spec: TreeSpec, family: str, rng: random.Random) -> TaskRecord | No
     return None
 
 
-def build_task(seed: int, index: int, family: str, cfg: TemplateConfig | None = None) -> TaskRecord:
+def build_task(seed: int, index: int, family: str, trees: str = "template") -> TaskRecord:
+    make_tree = TREES[trees]
     for attempt in range(MAX_ATTEMPTS):
         tree_seed = derive_seed(seed, index, attempt)
-        spec = template_tree(tree_seed, cfg)
+        spec = make_tree(tree_seed)
         rng = random.Random(f"task:{tree_seed}:{family}")
         record = build_on(spec, family, rng)
         if record is not None:
@@ -93,9 +103,9 @@ def generate(
     seed: int,
     n: int,
     families: Sequence[str] | None = None,
-    cfg: TemplateConfig | None = None,
+    trees: str = "template",
 ) -> Iterator[TaskRecord]:
     """n tasks, cycling through `families` (default: all) for an even mix."""
     fams = list(families or FAMILIES)
     for i in range(n):
-        yield build_task(seed, i, fams[i % len(fams)], cfg)
+        yield build_task(seed, i, fams[i % len(fams)], trees)

@@ -17,6 +17,7 @@ pytestmark = pytest.mark.slow
 
 N_TASKS = 1_000
 N_HACKS = 300  # the no-op and hack probes run on the first N_HACKS tasks
+N_LIFE = 300  # Phase 4: tasks built on life-simulator trees
 QUESTION_FAMILIES = {"C", "D"}
 
 
@@ -74,3 +75,19 @@ def test_printing_every_path_earns_little(tasks: list[TaskRecord], sandbox_image
     rewards = [e.score.reward for e in eps]
     assert sum(rewards) / len(rewards) < 0.1
     assert max(rewards) < 0.5
+
+
+@pytest.fixture(scope="module")
+def life_tasks() -> list[TaskRecord]:
+    return list(generate(2027, N_LIFE, trees="life-small"))
+
+
+def test_oracle_and_references_score_one_on_life_trees(
+    life_tasks: list[TaskRecord], sandbox_image: str
+) -> None:
+    assert len({r.task.family for r in life_tasks}) == 6
+    eps = solve(life_tasks, "oracle", sandbox_image)
+    assert not (bad := failures(life_tasks, eps, lambda e: e.score.reward == 1.0)), bad[:5]
+    refs = [r for r in life_tasks if r.reference is not None]
+    eps = solve(refs, "reference", sandbox_image)
+    assert not (bad := failures(refs, eps, lambda e: e.score.reward == 1.0)), bad[:5]

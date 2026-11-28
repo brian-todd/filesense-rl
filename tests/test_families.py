@@ -76,3 +76,19 @@ def test_reference_scripts_agree_with_the_keys(fam: str, sandbox_image: str) -> 
         if e.score.reward != 1.0
     ]
     assert not bad, bad[:3]
+
+
+def test_every_family_builds_on_life_trees() -> None:
+    recs = list(generate(99, 60, trees="life-small"))
+    assert {r.task.family for r in recs} == set(FAMILIES)
+    for r in recs:
+        assert r.spec.generator_version.startswith("life-")
+        check_key(r.spec, r.key)
+
+
+def test_oracle_on_life_trees(sandbox_image: str) -> None:
+    recs = list(generate(99, len(FAMILIES), trees="life-small"))
+    items = [(r.spec, r.key, oracle_response(r.key, r.spec)) for r in recs]
+    eps = run_many(items, image=sandbox_image)
+    bad = [(r.task.id, e.score) for r, e in zip(recs, eps, strict=True) if e.score.reward != 1.0]
+    assert not bad, bad[:3]

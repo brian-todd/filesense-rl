@@ -113,10 +113,12 @@ def _cmd_tasks_gen(args: argparse.Namespace) -> int:
     if unknown:
         print(f"filesense tasks gen: unknown families {unknown}", file=sys.stderr)
         return 1
-    out = args.out or DEFAULT_ROOT / f"seed{args.seed}-n{args.n}-{''.join(families)}"
-    meta = {"seed": args.seed, "n": args.n, "families": families}
+    suffix = "" if args.trees == "template" else f"-{args.trees}"
+    name = f"seed{args.seed}-n{args.n}-{''.join(families)}{suffix}"
+    out = args.out or DEFAULT_ROOT / name
+    meta = {"seed": args.seed, "n": args.n, "families": families, "trees": args.trees}
     try:
-        count = save_task_set(generate(args.seed, args.n, families), out, meta)
+        count = save_task_set(generate(args.seed, args.n, families, args.trees), out, meta)
     except FileExistsError as e:
         print(f"filesense tasks gen: {e}", file=sys.stderr)
         return 1
@@ -193,10 +195,16 @@ def build_parser() -> argparse.ArgumentParser:
             help_text = "Generate task sets, or score a solver on one in the sandbox."
             p = sub.add_parser(name, help=help_text, description=help_text)
             tsub = p.add_subparsers(dest="action", metavar="ACTION", required=True)
-            g = tsub.add_parser("gen", help="generate a task set (one template tree per task)")
+            g = tsub.add_parser("gen", help="generate a task set (a fresh tree per task)")
             g.add_argument("--n", type=int, default=1000, help="number of tasks (default 1000)")
             g.add_argument("--seed", type=int, default=0)
             g.add_argument("--families", help="comma-separated letters (default: all)")
+            g.add_argument(
+                "--trees",
+                choices=["template", "life-small"],
+                default="template",
+                help="tree generator (default template)",
+            )
             g.add_argument(
                 "--out",
                 type=Path,
