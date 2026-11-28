@@ -60,3 +60,19 @@ def test_oracle_noop_and_delete_all(family: str, sandbox_image: str) -> None:
             if not check(e.score.reward)
         ]
         assert not bad, f"{name}: {bad[:3]}"
+
+
+def test_reference_scripts_agree_with_the_keys(family: str, sandbox_image: str) -> None:
+    # Reference scripts compute answers with real commands, so this checks the answer
+    # keys independently of the Python that built them.
+    recs = [r for r in records(family, 4 * SAMPLE) if r.reference is not None]
+    if not recs:
+        pytest.skip(f"family {family} has no reference scripts")
+    items = [(r.spec, r.key, script_response(r.reference or "")) for r in recs]
+    eps = run_many(items, image=sandbox_image)
+    bad = [
+        (r.task.id, r.reference, e.score, e.outcome.stdout[:200])
+        for r, e in zip(recs, eps, strict=True)
+        if e.score.reward != 1.0
+    ]
+    assert not bad, bad[:3]

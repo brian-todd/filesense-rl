@@ -35,6 +35,9 @@ class Built:
     instruction: str
     key: AnswerKey
     difficulty: dict[str, float] = field(default_factory=dict)
+    # An idiomatic script that solves the task with real commands. Tests run it to check
+    # the answer key independently of the Python that built it.
+    reference: str | None = None
 
 
 Template = Callable[[TreeSpec, random.Random], Built | None]

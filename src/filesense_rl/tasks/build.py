@@ -14,12 +14,13 @@ from dataclasses import dataclass
 
 from filesense_rl.emit.template import TemplateConfig, template_tree
 from filesense_rl.schema import AnswerKey, Task, TreeSpec, check_key, spec_hash
-from filesense_rl.tasks import cleanup, organize
+from filesense_rl.tasks import cleanup, organize, qa
 from filesense_rl.tasks.common import Template
 
 FAMILIES: dict[str, list[Template]] = {
     "A": organize.TEMPLATES,
     "B": cleanup.TEMPLATES,
+    "C": qa.TEMPLATES,
 }
 
 MAX_ATTEMPTS = 50  # fresh trees to try before giving up on a task
@@ -30,6 +31,7 @@ class TaskRecord:
     spec: TreeSpec
     task: Task
     key: AnswerKey
+    reference: str | None = None  # see Built.reference
 
 
 def derive_seed(*parts: object) -> int:
@@ -64,7 +66,7 @@ def build_on(spec: TreeSpec, family: str, rng: random.Random) -> TaskRecord | No
             tree_ref=tree_ref,
             difficulty=built.difficulty,
         )
-        return TaskRecord(spec, task, built.key)
+        return TaskRecord(spec, task, built.key, built.reference)
     return None
 
 
