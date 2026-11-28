@@ -27,7 +27,7 @@ from typing import Any
 
 from filesense_rl.schema import DirSpec, DocType, FileSpec, HiddenLabels, Persona, TreeSpec
 
-GENERATOR_VERSION = "template-1"
+GENERATOR_VERSION = "template-2"
 
 KB = 1024
 MB = 1024 * KB
@@ -513,11 +513,30 @@ AREA_WEIGHTS = {
     "videos": 0.02,
 }
 ALWAYS = ("documents", "downloads")
+MAX_REDRAWS = 20
 
 
 def template_tree(seed: int, cfg: TemplateConfig | None = None) -> TreeSpec:
-    """A plausible home folder. Same seed and config -> identical spec."""
+    """A plausible home folder with min_files..max_files files. Same seed and config ->
+    identical spec."""
     cfg = cfg or TemplateConfig()
+    # Areas add files in bursts (version families, duplicates), so a draw can land outside
+    # min_files..max_files. Then redraw from the same seed with the budget adjusted by
+    # the miss; draws already in range are unaffected.
+    adjust = 0
+    for _ in range(MAX_REDRAWS):
+        rng, t = _draw(seed, cfg, adjust)
+        n = len(t.files)
+        if n > cfg.max_files:
+            adjust -= n - cfg.max_files
+        elif n < cfg.min_files:
+            adjust += cfg.min_files - n
+        else:
+            return _assemble(seed, rng, t)
+    raise RuntimeError(f"template tree {seed}: can't fit {cfg.min_files}..{cfg.max_files} files")
+
+
+def _draw(seed: int, cfg: TemplateConfig, adjust: int) -> tuple[random.Random, _Tree]:
     rng = random.Random(f"template-tree:{seed}")
     lo, hi = cfg.earliest_now.timestamp(), cfg.latest_now.timestamp()
     now = datetime.fromtimestamp(int(rng.uniform(lo, hi)), UTC)
@@ -527,7 +546,7 @@ def template_tree(seed: int, cfg: TemplateConfig | None = None) -> TreeSpec:
     t.ssh()
     t.dotfiles()
     areas = [a for a in AREA_WEIGHTS if a in ALWAYS or rng.random() < 0.6]
-    budget = rng.randint(cfg.min_files, cfg.max_files) - len(t.files)
+    budget = rng.randint(cfg.min_files, cfg.max_files) - len(t.files) + adjust
     counts = dict.fromkeys(areas, 0)
     weights = [AREA_WEIGHTS[a] for a in areas]
     for area in rng.choices(areas, weights, k=max(budget, len(areas))):
@@ -537,7 +556,10 @@ def template_tree(seed: int, cfg: TemplateConfig | None = None) -> TreeSpec:
             getattr(t, area)(max(counts[area], 1))
     if rng.random() < 0.3:
         t.temp_file(rng.choice(("Documents", "Downloads")), t.ago(30, 0.01))
+    return rng, t
 
+
+def _assemble(seed: int, rng: random.Random, t: _Tree) -> TreeSpec:
     files = sorted(t.files.values(), key=lambda f: f.path)
     dirs: dict[str, DirSpec] = {}
     for path in [f.path for f in files] + sorted(t.empty_dirs):
@@ -553,13 +575,13 @@ def template_tree(seed: int, cfg: TemplateConfig | None = None) -> TreeSpec:
         archetype=rng.choice(("student", "developer", "photographer")),
         source_ref=None,
         tidiness=round(rng.random(), 3),
-        naming_style=style,
+        naming_style=t.style,
         os_flavor="linux",
     )
     return TreeSpec(
         seed=seed,
         generator_version=GENERATOR_VERSION,
-        now=now,
+        now=t.now,
         persona=persona,
         events=[],
         dirs=sorted(dirs.values(), key=lambda d: d.path),

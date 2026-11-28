@@ -31,20 +31,26 @@ def test_same_seed_same_tree() -> None:
 def test_pinned_output() -> None:
     # Bump GENERATOR_VERSION and update this hash whenever generator output changes on
     # purpose: published task sets name trees by hash.
-    assert GENERATOR_VERSION == "template-1"
+    assert GENERATOR_VERSION == "template-2"
     assert spec_hash(template_tree(0)) == (
-        "1a9916d24e337ff610018d790e71804278122ebd16c6e03ff97e7352bca90292"
+        "59d2368e81e0619d8f2fbd435df165d9e0f0ad7d7fd105998def036d98119703"
     )
 
 
 def test_sizes_and_shape(trees: list[TreeSpec]) -> None:
     counts = [len(t.files) for t in trees]
     assert min(counts) >= TemplateConfig().min_files
-    assert max(counts) <= TemplateConfig().max_files + 10  # bursts may overshoot a little
+    assert max(counts) <= TemplateConfig().max_files
     assert 50 <= sum(counts) / len(counts) <= 90
     assert TemplateConfig(min_files=200, max_files=220).min_files == 200
     big = template_tree(1, TemplateConfig(min_files=200, max_files=220))
-    assert len(big.files) >= 200
+    assert 200 <= len(big.files) <= 220
+
+
+@pytest.mark.parametrize("seed", [538, 974])  # first draws of 14 and 132 files
+def test_redraws_land_in_range(seed: int) -> None:
+    cfg = TemplateConfig()
+    assert cfg.min_files <= len(template_tree(seed).files) <= cfg.max_files
 
 
 def test_labels_follow_visible_clues(trees: list[TreeSpec]) -> None:
