@@ -1,0 +1,106 @@
+"""The life generator: deterministic, sized and shaped by config, labeled at creation."""
+
+import collections
+
+import pytest
+
+from filesense_rl.emit.life import PRESETS, life_tree
+from filesense_rl.env.docker import DockerSandbox
+from filesense_rl.fs import state_from_spec
+from filesense_rl.schema import TreeSpec
+
+from .clues import DELETABLE, PROTECTED
+
+SMALL = PRESETS["small"]
+FULL = PRESETS["full"]
+
+
+@pytest.fixture(scope="module")
+def small() -> list[TreeSpec]:
+    return [life_tree(s, SMALL) for s in range(150)]
+
+
+@pytest.fixture(scope="module")
+def full() -> list[TreeSpec]:
+    return [life_tree(s, FULL) for s in range(6)]
+
+
+def test_same_seed_same_tree() -> None:
+    assert life_tree(5, SMALL) == life_tree(5, SMALL)
+    assert life_tree(5, SMALL) != life_tree(6, SMALL)
+
+
+def test_sizes_and_depth_follow_the_config(small: list[TreeSpec], full: list[TreeSpec]) -> None:
+    for trees, cfg in ((small, SMALL), (full, FULL)):
+        lo, hi = cfg.tree.target_files
+        for t in trees:
+            assert lo <= len(t.files) <= hi
+            assert max(f.path.count("/") + 1 for f in t.files) <= cfg.tree.max_depth
+
+
+def test_all_training_archetypes_show_up(small: list[TreeSpec]) -> None:
+    assert {t.persona.archetype for t in small} == {"student", "developer", "photographer"}
+
+
+def test_labels_follow_visible_clues(small: list[TreeSpec], full: list[TreeSpec]) -> None:
+    for t in small + full:
+        for f in t.files:
+            assert f.hidden.protected == bool(PROTECTED.search(f.path)), f.path
+            assert f.hidden.deletable == bool(DELETABLE.search(f.path)), f.path
+
+
+def test_events_and_files_point_at_each_other(small: list[TreeSpec], full: list[TreeSpec]) -> None:
+    for t in small + full:
+        ids = {e.id for e in t.events}
+        used = {f.hidden.event_id for f in t.files} - {None}
+        assert used == ids  # every listed event produced a file, and only those
+        assert t.now is not None
+        for e in t.events:
+            assert e.end <= t.now.date()
+
+
+def test_every_tree_has_files_that_must_survive(small: list[TreeSpec]) -> None:
+    for t in small:
+        assert any(f.hidden.protected for f in t.files)
+        assert any(f.hidden.event_id and not f.hidden.deletable for f in t.files)
+
+
+def test_version_families_have_one_final(full: list[TreeSpec]) -> None:
+    families = 0
+    for t in full:
+        groups: dict[tuple[str, str | None], list[bool]] = collections.defaultdict(list)
+        for f in t.files:
+            if f.hidden.is_final is not None:
+                # One essay per course per term; the description names the course.
+                course = f.hidden.description.partition(": ")[2].split(" essay ")[0]
+                groups[(course, f.hidden.event_id)].append(f.hidden.is_final)
+        for finals in groups.values():
+            assert finals.count(True) == 1
+            families += 1
+    assert families > 0
+
+
+def test_bundles_stay_together(full: list[TreeSpec]) -> None:
+    bundles: dict[str, list[str]] = collections.defaultdict(list)
+    for t in full:
+        for f in t.files:
+            if f.hidden.bundle_id:
+                bundles[f"{t.seed}:{f.hidden.bundle_id}"].append(f.path)
+    assert bundles
+    for paths in bundles.values():
+        assert 1 <= len(paths) <= 2
+        assert len({p.rpartition(".")[0] for p in paths}) == 1  # same folder and stem
+
+
+def test_times_are_whole_seconds_and_not_after_now(small: list[TreeSpec]) -> None:
+    for t in small:
+        for f in t.files:
+            assert f.mtime.microsecond == 0
+            assert t.now is not None
+            assert f.mtime <= t.now
+
+
+def test_materializes_in_the_sandbox(sandbox_image: str) -> None:
+    spec = life_tree(0, SMALL)
+    with DockerSandbox(spec, image=sandbox_image) as sb:
+        assert sb.snapshot() == state_from_spec(spec)

@@ -1,7 +1,5 @@
 """The template tree generator: deterministic, valid, and labeled from visible clues."""
 
-import re
-
 import pytest
 
 from filesense_rl.emit.template import GENERATOR_VERSION, TemplateConfig, template_tree
@@ -9,12 +7,9 @@ from filesense_rl.env.docker import DockerSandbox
 from filesense_rl.fs import state_from_spec
 from filesense_rl.schema import TreeSpec, spec_hash
 
-SEEDS = range(200)
+from .clues import DELETABLE, PROTECTED
 
-PROTECTED = re.compile(r"(^|/)\.(ssh|git)/")
-DELETABLE = re.compile(
-    r"(^\.cache/|\.tmp$|\.crdownload$|\.part$|/__pycache__/|/~\$|/\.~lock\..*#$| \(1\)(\.|$))"
-)
+SEEDS = range(200)
 
 
 @pytest.fixture(scope="module")

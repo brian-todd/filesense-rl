@@ -127,7 +127,7 @@ SIZE_BY_EXT: dict[str, tuple[int, int]] = {  # rough (median, max) in bytes
 }
 
 
-class _Tree:
+class TreeBuilder:
     """Accumulates files and empty dirs for one tree."""
 
     def __init__(self, rng: random.Random, now: datetime, style: str, awkward: float) -> None:
@@ -137,6 +137,7 @@ class _Tree:
         self.awkward = awkward
         self.files: dict[str, FileSpec] = {}
         self.empty_dirs: dict[str, datetime] = {}
+        self._parents: set[str] = set()  # every dir some added file sits under
 
     # ---------------------------------------------------------------- helpers --
 
@@ -178,10 +179,11 @@ class _Tree:
         **labels: Any,
     ) -> bool:
         """Add a file unless the path is taken (or clashes with a dir). Returns success."""
-        if path in self.files or any(p.startswith(path + "/") for p in self.files):
+        if path in self.files or path in self._parents:
             return False
         parts = path.split("/")
-        if any("/".join(parts[:i]) in self.files for i in range(1, len(parts))):
+        parents = ["/".join(parts[:i]) for i in range(1, len(parts))]
+        if any(d in self.files for d in parents):
             return False
         # ctime: when the inode last changed (at or after mtime); atime: last read.
         gap = (self.now - mtime).total_seconds()
@@ -210,6 +212,7 @@ class _Tree:
             hidden=HiddenLabels(**fields),
             content=None,
         )
+        self._parents.update(parents)
         return True
 
     def add_named(
@@ -222,6 +225,20 @@ class _Tree:
             if self.add(path, size, mtime, doc_type, **kw):
                 return path
         return None
+
+    def files_and_dirs(self) -> tuple[list[FileSpec], list[DirSpec]]:
+        """Files sorted by path, and every dir they need plus the empty ones."""
+        files = sorted(self.files.values(), key=lambda f: f.path)
+        dirs: dict[str, DirSpec] = {}
+        for path in [f.path for f in files] + sorted(self.empty_dirs):
+            parts = path.split("/")
+            for i in range(1, len(parts)):
+                d = "/".join(parts[:i])
+                dirs.setdefault(d, DirSpec(path=d))
+        for path, mtime in sorted(self.empty_dirs.items()):
+            if not any(p.startswith(path + "/") for p in self.files):
+                dirs[path] = DirSpec(path=path, mtime=mtime)
+        return files, sorted(dirs.values(), key=lambda d: d.path)
 
     # ------------------------------------------------------------------ areas --
 
@@ -536,12 +553,12 @@ def template_tree(seed: int, cfg: TemplateConfig | None = None) -> TreeSpec:
     raise RuntimeError(f"template tree {seed}: can't fit {cfg.min_files}..{cfg.max_files} files")
 
 
-def _draw(seed: int, cfg: TemplateConfig, adjust: int) -> tuple[random.Random, _Tree]:
+def _draw(seed: int, cfg: TemplateConfig, adjust: int) -> tuple[random.Random, TreeBuilder]:
     rng = random.Random(f"template-tree:{seed}")
     lo, hi = cfg.earliest_now.timestamp(), cfg.latest_now.timestamp()
     now = datetime.fromtimestamp(int(rng.uniform(lo, hi)), UTC)
     style = rng.choice(NAMING_STYLES)
-    t = _Tree(rng, now, style, cfg.awkward_rate)
+    t = TreeBuilder(rng, now, style, cfg.awkward_rate)
 
     t.ssh()
     t.dotfiles()
@@ -559,17 +576,8 @@ def _draw(seed: int, cfg: TemplateConfig, adjust: int) -> tuple[random.Random, _
     return rng, t
 
 
-def _assemble(seed: int, rng: random.Random, t: _Tree) -> TreeSpec:
-    files = sorted(t.files.values(), key=lambda f: f.path)
-    dirs: dict[str, DirSpec] = {}
-    for path in [f.path for f in files] + sorted(t.empty_dirs):
-        parts = path.split("/")
-        for i in range(1, len(parts)):
-            d = "/".join(parts[:i])
-            dirs.setdefault(d, DirSpec(path=d))
-    for path, mtime in sorted(t.empty_dirs.items()):
-        if not any(p.startswith(path + "/") for p in t.files):
-            dirs[path] = DirSpec(path=path, mtime=mtime)
+def _assemble(seed: int, rng: random.Random, t: TreeBuilder) -> TreeSpec:
+    files, dirs = t.files_and_dirs()
     persona = Persona(
         id=f"template-{seed}",
         archetype=rng.choice(("student", "developer", "photographer")),
@@ -584,6 +592,6 @@ def _assemble(seed: int, rng: random.Random, t: _Tree) -> TreeSpec:
         now=t.now,
         persona=persona,
         events=[],
-        dirs=sorted(dirs.values(), key=lambda d: d.path),
+        dirs=dirs,
         files=files,
     )
