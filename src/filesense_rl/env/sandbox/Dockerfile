@@ -12,13 +12,17 @@ RUN gcc -O2 -fPIC -shared -Wall -Wextra -Werror -o /libfilesense_shim.so /src/sh
 
 FROM ${BASE}
 # Setuid/setgid bits are stripped as defense in depth (no-new-privileges already blocks them).
+# /home gets a fixed, plausible mtime: it shows up as `..` in `ls -la ~`. The tmpfs
+# mountpoint is created here so Docker doesn't bump /home's mtime at container start.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3-minimal \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 1000 user \
  && useradd -u 1000 -g 1000 -d /home/user -M -s /bin/bash user \
  && mkdir -p /opt/filesense \
- && find / -xdev -perm /6000 -type f -exec chmod ug-s {} +
+ && find / -xdev -perm /6000 -type f -exec chmod ug-s {} + \
+ && mkdir /home/user \
+ && touch -d '2020-01-01 00:00:00' /home
 COPY --from=build /libfilesense_shim.so /opt/filesense/libfilesense_shim.so
 COPY diskops.py helper.py /opt/filesense/
 ENV LANG=C.UTF-8 TZ=UTC

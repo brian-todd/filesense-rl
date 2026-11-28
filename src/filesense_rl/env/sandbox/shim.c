@@ -16,8 +16,10 @@
  *   - sparse regular files report fully allocated blocks, and directories
  *     report 4096 bytes like ext4, so du / ls -s / stat look normal.
  *
- * Environment: FILESENSE_OFFSET_S (whole seconds), FILESENSE_MAT_END_NS.
- * Without them the shim only applies the block and directory-size fixups.
+ * Environment: FILESENSE_OFFSET_S (whole seconds), FILESENSE_MAT_END_NS, and
+ * FILESENSE_TREE_DEV. File fixups apply only to the tree's filesystem, so system
+ * files keep their fixed image timestamps instead of drifting with the offset.
+ * Without the variables the shim only applies the block and directory-size fixups.
  *
  * Only display changes; verifiers read raw disk state without the shim.
  */
@@ -31,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/time.h>
 #include <sys/xattr.h>
 #include <time.h>
@@ -41,14 +44,17 @@
 
 static int64_t g_offset_s;            /* real - spec, whole seconds */
 static int64_t g_mat_end_ns = INT64_MIN; /* real ns when the tree was written */
+static long long g_tree_dev = -1;      /* st_dev of the tree; -1 = every filesystem */
 static int g_ready;
 
 static void init(void) {
     if (g_ready) return;
     const char *o = getenv("FILESENSE_OFFSET_S");
     const char *m = getenv("FILESENSE_MAT_END_NS");
+    const char *d = getenv("FILESENSE_TREE_DEV");
     if (o) g_offset_s = strtoll(o, NULL, 10);
     if (m) g_mat_end_ns = strtoll(m, NULL, 10);
+    if (d) g_tree_dev = strtoll(d, NULL, 10);
     g_ready = 1;
 }
 
@@ -100,6 +106,7 @@ static int lookup_ctime(const struct where *w, int64_t *out) {
 /* ---------- the one place display values are computed ---------- */
 
 struct view {
+    long long dev;
     mode_t mode;
     int64_t size, blocks;
     int64_t atime, mtime, ctime, btime; /* ns; btime < 0 means absent */
@@ -107,6 +114,7 @@ struct view {
 
 static void fix_view(struct view *v, const struct where *w) {
     init();
+    if (g_tree_dev >= 0 && v->dev != g_tree_dev) return; /* not the tree: leave as is */
     if (S_ISREG(v->mode) && v->size > v->blocks * 512)
         v->blocks = ((v->size + 4095) / 4096) * 8;
     if (S_ISDIR(v->mode)) {
@@ -143,7 +151,8 @@ static inline struct timespec ns_ts(int64_t n) {
 
 #define FIX_STAT(st, w)                                                        \
     do {                                                                       \
-        struct view v_ = {(st)->st_mode, (st)->st_size, (st)->st_blocks,       \
+        struct view v_ = {(long long)(st)->st_dev, (st)->st_mode,             \
+                          (st)->st_size, (st)->st_blocks,                      \
                           ts_ns((st)->st_atim), ts_ns((st)->st_mtim),          \
                           ts_ns((st)->st_ctim), -1};                           \
         fix_view(&v_, (w));                                                    \
@@ -261,7 +270,8 @@ int statx(int dirfd, const char *path, int flags, unsigned int mask, struct stat
     int r = real_statx(dirfd, path, flags, mask, sx);
     if (r == 0) {
         struct where w = at_where(dirfd, path, flags);
-        struct view v = {sx->stx_mode,
+        struct view v = {(long long)makedev(sx->stx_dev_major, sx->stx_dev_minor),
+                         sx->stx_mode,
                          (int64_t)sx->stx_size,
                          (int64_t)sx->stx_blocks,
                          sx_ns(sx->stx_atime),

@@ -146,3 +146,14 @@ def test_background_processes_are_reaped(sb: DockerSandbox) -> None:
 def test_command_exit_codes_pass_through(sb: DockerSandbox) -> None:
     assert sb.run(["bash", "-c", "exit 3"]).exit_code == 3
     assert sb.run(["ls", "nope"]).exit_code == 2
+
+
+def test_shim_leaves_files_outside_the_tree_alone(sb: DockerSandbox) -> None:
+    # Shifting system files would make their dates drift as real time passes.
+    cmd = ["stat", "-c", "%Y %Z %s", "/etc/passwd", "/home", "/usr/bin"]
+    assert sb.run(cmd).stdout == sb.run(cmd, shim=False).stdout
+
+
+def test_tree_root_mtime_is_spec_now(sb: DockerSandbox) -> None:
+    assert sh(sb, "stat -c %.9Y .").strip() == f"{int(NOW.timestamp())}.000000000"
+    assert sh(sb, "stat -c %y ..").startswith("2020-01-01 00:00:00")

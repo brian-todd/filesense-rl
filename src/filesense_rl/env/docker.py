@@ -24,6 +24,7 @@ from typing import Self
 from filesense_rl.env.image import ensure_image
 from filesense_rl.fs.materialize import spec_ops
 from filesense_rl.fs.snapshot import state_from_scan
+from filesense_rl.fs.times import to_ns
 from filesense_rl.schema import EnvConfig, TreeSpec, TreeState
 
 HOME = "/home/user"
@@ -92,6 +93,7 @@ class DockerSandbox:
         self.name = f"filesense-{self.episode_id}-{uuid.uuid4().hex[:6]}"
         self.offset_s = 0
         self.mat_end_ns = 0
+        self.tree_dev = -1
         self.alive = False
 
     # ---------------------------------------------------------------- lifecycle --
@@ -138,7 +140,8 @@ class DockerSandbox:
             "--cpus",
             str(cfg.cpus),
             "--tmpfs",
-            f"{HOME}:rw,exec,size={cfg.tree_tmpfs_mb}m,mode=0755,uid=1000,gid=1000",
+            # noatime: reads never change atime, so it stays exactly as the spec set it.
+            f"{HOME}:rw,exec,noatime,size={cfg.tree_tmpfs_mb}m,mode=0755,uid=1000,gid=1000",
             "--user",
             "0:0",
             "--init",  # tini as PID 1 reaps orphans; without it, killed processes stay
@@ -166,9 +169,16 @@ class DockerSandbox:
         # Whole seconds keep the shim's timeval/utimbuf conversions exact.
         self.offset_s = math.floor(time.time()) - math.floor(self.spec.now.timestamp())
         dirs, files = spec_ops(self.spec)
-        req = {"root": HOME, "offset_s": self.offset_s, "dirs": dirs, "files": files}
-        out = self._helper("apply", input=json.dumps(req).encode())
-        self.mat_end_ns = json.loads(out)["mat_end_ns"]
+        req = {
+            "root": HOME,
+            "offset_s": self.offset_s,
+            "now_ns": to_ns(self.spec.now),
+            "dirs": dirs,
+            "files": files,
+        }
+        out = json.loads(self._helper("apply", input=json.dumps(req).encode()))
+        self.mat_end_ns = out["mat_end_ns"]
+        self.tree_dev = out["tree_dev"]
 
     # ------------------------------------------------------------------ running --
 
@@ -179,6 +189,7 @@ class DockerSandbox:
                 "LD_PRELOAD": SHIM,
                 "FILESENSE_OFFSET_S": str(self.offset_s),
                 "FILESENSE_MAT_END_NS": str(self.mat_end_ns),
+                "FILESENSE_TREE_DEV": str(self.tree_dev),
             }
         flags: list[str] = []
         for k, v in env.items():

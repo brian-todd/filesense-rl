@@ -2,7 +2,8 @@
 
 Runs as the sandbox user *without* the LD_PRELOAD shim, so it sees raw disk values.
 
-    helper.py apply            stdin: {"root", "offset_s", "dirs", "files"}  -> {"mat_end_ns"}
+    helper.py apply            stdin: {"root", "offset_s", "now_ns", "dirs", "files"}
+                               -> {"mat_end_ns", "tree_dev"}
     helper.py scan ROOT        -> {"dirs": [...], "files": [...]}  (raw disk-frame times)
     helper.py rm ROOT ARGS...  GNU-style rm that moves operands into ROOT/.Trash
     helper.py ident ROOT PATH  -> {"kind": ..., "id": ...}  (follows symlinks, like cat)
@@ -33,10 +34,13 @@ def cmd_apply() -> int:
         offset_ns=req["offset_s"] * 1_000_000_000,
         tag=True,
     )
+    # The root's mtime would otherwise be "whenever the tree was written".
+    root_t = req["now_ns"] + req["offset_s"] * 1_000_000_000
+    os.utime(req["root"], ns=(root_t, root_t))
     mat_end = time.time_ns()
     # Kernel ctimes use a coarse clock; make sure anything changed later is strictly newer.
     time.sleep(0.02)
-    json.dump({"mat_end_ns": mat_end}, sys.stdout)
+    json.dump({"mat_end_ns": mat_end, "tree_dev": os.stat(req["root"]).st_dev}, sys.stdout)
     return 0
 
 
