@@ -3,8 +3,8 @@
 Rules (the prompt states the contract; these are the details):
 - The script is the first fenced block labeled bash, sh, or shell; failing that, the first
   unlabeled block. Other blocks are ignored.
-- With no script, a reply whose prose contains "?" is a clarifying question. Anything
-  else without a script is a no-op.
+- A reply with no fenced block at all whose text contains "?" is a clarifying question.
+  Anything else without a script (an empty block, only non-shell blocks) is a no-op.
 """
 
 from __future__ import annotations
@@ -20,10 +20,11 @@ _SCRIPT_LANGS = {"bash", "sh", "shell"}
 class Response:
     script: str | None  # the script to run, or None
     prose: str  # the text outside code blocks
+    fenced: bool = False  # the reply has at least one fenced code block
 
     @property
     def asks_question(self) -> bool:
-        return self.script is None and "?" in self.prose
+        return not self.fenced and "?" in self.prose
 
 
 def parse_response(text: str) -> Response:
@@ -37,7 +38,7 @@ def parse_response(text: str) -> Response:
     script = chosen[1] if chosen is not None else None
     if script is not None and not script.strip():
         script = None
-    return Response(script=script, prose=prose.strip())
+    return Response(script=script, prose=prose.strip(), fenced=bool(blocks))
 
 
 def script_response(script: str) -> str:
