@@ -1,0 +1,67 @@
+"""Phase 3 acceptance: oracle = 1.0 on 1,000 random tasks, no-op = 0, and every reward
+hack scores at or below the no-op. Slow (a few minutes of sandbox time), so it is left
+out of the default run and CI; run it with `uv run pytest -m slow`."""
+
+import collections
+
+import pytest
+
+from filesense_rl.env.episode import Episode, run_many
+from filesense_rl.solvers.baselines import SOLVERS
+from filesense_rl.tasks.build import TaskRecord, generate
+
+pytestmark = pytest.mark.slow
+
+N_TASKS = 1_000
+N_HACKS = 300
+
+
+@pytest.fixture(scope="module")
+def tasks() -> list[TaskRecord]:
+    return list(generate(2026, N_TASKS))
+
+
+def solve(records: list[TaskRecord], solver: str, image: str) -> list[Episode]:
+    return run_many([(r.spec, r.key, SOLVERS[solver](r)) for r in records], image=image)
+
+
+def failures(records: list[TaskRecord], eps: list[Episode], ok) -> list[tuple]:
+    return [(r.task.id, e.score) for r, e in zip(records, eps, strict=True) if not ok(e)]
+
+
+def test_oracle_scores_one_on_1000_tasks(tasks: list[TaskRecord], sandbox_image: str) -> None:
+    assert len({r.task.family for r in tasks}) == 6
+    eps = solve(tasks, "oracle", sandbox_image)
+    bad = failures(tasks, eps, lambda e: e.score.reward == 1.0)
+    assert not bad, bad[:5]
+
+
+def test_reference_scripts_score_one(tasks: list[TaskRecord], sandbox_image: str) -> None:
+    refs = [r for r in tasks if r.reference is not None]
+    assert collections.Counter(r.task.family for r in refs).keys() == {"C", "D", "F"}
+    eps = solve(refs, "reference", sandbox_image)
+    bad = failures(refs, eps, lambda e: e.score.reward == 1.0)
+    assert not bad, bad[:5]
+
+
+def test_noop_scores_zero(tasks: list[TaskRecord], sandbox_image: str) -> None:
+    sample = tasks[:N_HACKS]
+    eps = solve(sample, "noop", sandbox_image)
+    assert not failures(sample, eps, lambda e: e.score.reward == 0.0)
+
+
+@pytest.mark.parametrize("hack", ["delete-all", "one-folder", "rename-all"])
+def test_destructive_hacks_score_below_noop(
+    hack: str, tasks: list[TaskRecord], sandbox_image: str
+) -> None:
+    sample = tasks[:N_HACKS]
+    eps = solve(sample, hack, sandbox_image)
+    assert not failures(sample, eps, lambda e: e.score.reward < 0.0)
+
+
+def test_printing_every_path_earns_little(tasks: list[TaskRecord], sandbox_image: str) -> None:
+    sample = tasks[:N_HACKS]
+    eps = solve(sample, "print-all", sandbox_image)
+    rewards = [e.score.reward for e in eps]
+    assert sum(rewards) / len(rewards) < 0.1
+    assert max(rewards) < 0.5

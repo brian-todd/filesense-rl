@@ -16,7 +16,7 @@ from filesense_rl.tasks.build import FAMILIES, TaskRecord, generate
 
 DELETE_ALL = script_response("rm -rf -- ~/* ~/.[!.]* ~/..?* 2>/dev/null\ntrue")
 NOOP = script_response("true")
-SAMPLE = 10  # sandbox episodes per family and solver
+SAMPLE = 4  # sandbox episodes per family and solver (kept small: this runs in CI)
 
 
 @pytest.fixture(scope="module", params=sorted(FAMILIES))
@@ -62,12 +62,12 @@ def test_oracle_noop_and_delete_all(family: str, sandbox_image: str) -> None:
         assert not bad, f"{name}: {bad[:3]}"
 
 
-def test_reference_scripts_agree_with_the_keys(family: str, sandbox_image: str) -> None:
+@pytest.mark.parametrize("fam", ["C", "D", "F"])
+def test_reference_scripts_agree_with_the_keys(fam: str, sandbox_image: str) -> None:
     # Reference scripts compute answers with real commands, so this checks the answer
     # keys independently of the Python that built them.
-    recs = [r for r in records(family, 4 * SAMPLE) if r.reference is not None]
-    if not recs:
-        pytest.skip(f"family {family} has no reference scripts")
+    recs = [r for r in records(fam, 3 * SAMPLE) if r.reference is not None]
+    assert recs
     items = [(r.spec, r.key, script_response(r.reference or "")) for r in recs]
     eps = run_many(items, image=sandbox_image)
     bad = [
