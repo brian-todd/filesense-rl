@@ -14,16 +14,18 @@ from dataclasses import dataclass
 
 from filesense_rl.emit.template import TemplateConfig, template_tree
 from filesense_rl.schema import AnswerKey, Task, TreeSpec, check_key, spec_hash
-from filesense_rl.tasks import cleanup, organize, qa
+from filesense_rl.tasks import cleanup, effect, organize, qa
 from filesense_rl.tasks.common import Template
 
 FAMILIES: dict[str, list[Template]] = {
     "A": organize.TEMPLATES,
     "B": cleanup.TEMPLATES,
     "C": qa.TEMPLATES,
+    "D": effect.TEMPLATES,
 }
 
 MAX_ATTEMPTS = 50  # fresh trees to try before giving up on a task
+TRIES_PER_TEMPLATE = 5
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,11 @@ def build_on(spec: TreeSpec, family: str, rng: random.Random) -> TaskRecord | No
     templates = list(FAMILIES[family])
     rng.shuffle(templates)
     for template in templates:
-        built = template(spec, rng)
+        # Templates with random parameters may miss on one draw but fit on another.
+        built = next(
+            (b for _ in range(TRIES_PER_TEMPLATE) if (b := template(spec, rng)) is not None),
+            None,
+        )
         if built is None:
             continue
         check_key(spec, built.key)

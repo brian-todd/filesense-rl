@@ -48,14 +48,14 @@ def _predicate_task(
 
 
 def _days_phrase(days: int) -> str:
-    return "a year" if days == 365 else f"{days} days"
+    return "a year" if days == 365 else "a day" if days == 1 else f"{days} days"
 
 
 def old_logs(spec: TreeSpec, rng: random.Random) -> Built | None:
     # Logs are daily, so a day-sized margin never fits: state the exact cutoff instead.
     logs = under(spec, "logs")
     options = []
-    for days in DAY_CHOICES:
+    for days in (1, 2, 3, 5, *DAY_CHOICES):
         old = [f for f in logs if age_ns(spec, f) > days * DAY_NS]
         if (
             old
