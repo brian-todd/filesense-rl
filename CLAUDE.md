@@ -1,0 +1,37 @@
+# FileSense — working rules
+
+PLAN.md is the design source of truth: schemas, repo layout, build phases, acceptance criteria.
+Read it before starting a phase. If the code and PLAN.md disagree, stop and ask.
+
+## Core rules
+
+- **The TreeSpec is the source of truth.** Everything the model sees and everything a verifier
+  checks derives from the spec. Writing a spec to disk is a pure function of the spec.
+  Ground-truth labels are set by generator code when a file is created, never inferred afterwards.
+- **Deterministic by seed.** Same config + seed → identical spec hash, tasks, and answer keys.
+  No unseeded randomness, no wall-clock time, no dict/set-order dependence in outputs.
+  LLM calls are cached on disk keyed by hash(prompt, model).
+- **Schemas are contracts.** Models live in `src/filesense_rl/schema/` as sketched in PLAN.md
+  (PLAN.md's `filesense/` package maps to `src/filesense_rl/`).
+  Never change a schema silently: propose the change and get approval first.
+- **Tests gate every phase.** A phase is done only when its acceptance criteria pass as
+  automated tests. Run `uv run ruff check`, `uv run ruff format --check`, `uv run ty check`,
+  and `uv run pytest` before every commit.
+- **Destructive mistakes cost more than unfinished work** — in rewards, and in how you work.
+
+## Data and public-repo hygiene
+
+- **Generated data lives outside the repo, in `/data/projects/filesense-rl`** (caches, datasets,
+  materialized trees, LLM caches, checkpoints, `private/`). A repo-local `data/` is gitignored as a
+  fallback and must never be committed.
+- **No third-party content in git**: commit download scripts and `(source, key)` pointers only,
+  never content bytes, OCR text, or captions. Every source gets an entry in `DATA_LICENSES.md`.
+- Synthetic PII only (Faker with a fixed seed), never real records.
+- Gated sources fail with a clear "accept the terms on the Hub" message; never work around a gate.
+- Tests write trees and fixtures under pytest tmp paths, never into the repo.
+
+## Working conventions
+
+- Use `uv` for everything (`uv add`, `uv run`). Ask before adding a dependency PLAN.md doesn't name.
+- Small commits, one logical step each.
+- No network access except installing packages.

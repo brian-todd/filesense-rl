@@ -1,0 +1,318 @@
+# FileSense: Build Plan for a Filesystem-Reasoning SLM
+
+Nov 25, 2026 · @Brian Todd
+
+## Overview
+
+FileSense generates synthetic personal filesystems with hidden ground truth, then trains a small language model (0.5–3B) to answer questions about them and reorganize them from metadata, with optional file peeking. One generator produces both the SFT data and the RL (GRPO) environment.
+
+**Goals for v1**
+
+- A deterministic generator: persona → life timeline → files with hidden labels → sparse filesystem on disk.
+- An environment: sandboxed shell and tool access, a `read_mode` toggle, and verifiers that score answers and final filesystem state.
+- Task and answer-key emitters for metadata command tasks, content inference, and intelligent organization.
+- SFT trajectories, a GRPO training script, and an eval harness with held-out personas.
+
+**Not in v1:** Windows filesystems, a GUI, models above \~3B, and publishing any dataset that embeds third-party file contents.
+
+**How Claude Code should use this doc:** build the phases in order. Each phase ends when its acceptance criteria pass as tests. Ask before adding heavy dependencies, or before changing a schema once Phase 1 is done.
+
+&#91;embedded content: pipeline · generator to training, 11 stages\]
+
+The top row builds the spec; the bottom row runs on it. File contents enter only through `peek`, so `read_mode: none` never touches a dataset.
+
+## Core principles and constraints
+
+Every design choice below protects one thing: an answer key you can trust.
+
+1. **Ground truth lives in code.** The generator sets every file's hidden labels when it creates the file. Nothing is labeled after the fact by a model.
+2. **Metadata first.** By default the model sees names, paths, sizes, and timestamps. It gets content only through the `peek` tool, and only when `read_mode` allows it.
+3. **Deterministic by seed.** The same config and seed produce an identical tree spec, tasks, and answer keys. LLM calls (timeline expansion, name variety) are cached on disk, keyed by a hash of the prompt and model, so reruns reproduce exactly.
+4. **Spec before disk.** The JSON tree spec is the source of truth. Writing it to disk is a pure function of the spec.
+5. **Sandboxed execution.** Model commands run in a container with no network. Only the episode root is writable.
+6. **Destructive mistakes cost more than unfinished work.** The rewards encode this, and tests enforce it.
+7. **No third-party data in git.** The repo holds download scripts and content pointers. Contents are fetched locally into gitignored folders.
+
+**Stack:** Python 3.11+, `uv`, pydantic v2 for schemas, pytest + hypothesis, ruff. Docker for the sandbox (bubblewrap optional on Linux). `datasets` and `huggingface_hub` for adapters. Hugging Face TRL for SFT and GRPO; Unsloth optional. Faker for synthetic names and addresses.
+
+## Repository layout
+
+One Python package, with training and eval kept outside it so the generator stays usable on its own.
+
+```
+filesense/
+├── README.md
+├── LICENSE                  # code license (Apache-2.0 or MIT)
+├── DATA_LICENSES.md         # every data source: license, citation, how it is used
+├── pyproject.toml
+├── configs/
+│   ├── default.yaml
+│   └── archetypes/          # persona archetype overrides (student, developer, ...)
+├── filesense/
+│   ├── schema/              # pydantic models: persona, event, filespec, task, answer key
+│   ├── world/               # persona -> timeline (LLM-backed, cached)
+│   ├── emit/                # event -> files: emission rules, name templates
+│   ├── noise/               # duplicates, (1) copies, hashed names, mtime damage
+│   ├── stats/               # size / depth / files-per-dir distributions
+│   ├── content/
+│   │   ├── adapters/        # rvl_cdip, cord, pdfa, vist, yfcc, stack_v2, fma
+│   │   └── resolve.py       # ContentPointer -> bytes or text, lazy + cached
+│   ├── fs/                  # materialize spec -> disk; snapshot disk -> state
+│   ├── env/                 # sandbox runner, tool API, read_mode enforcement
+│   ├── tasks/               # task families + answer-key builders
+│   ├── rewards/             # verifiers and reward functions
+│   ├── solvers/             # scripted oracle solvers (SFT source)
+│   ├── render/              # listings, tool transcripts, chat formatting
+│   └── cli.py               # filesense gen | materialize | tasks | sft | eval
+├── train/
+│   ├── sft.py
+│   └── grpo.py
+├── eval/
+│   ├── splits.py            # held-out archetypes, naming styles, tree sizes
+│   └── report.py
+├── scripts/                 # dataset download helpers, real-drive scanner
+├── tests/
+└── data/                    # gitignored: caches, trees, downloaded content
+```
+
+## Core data model
+
+The `TreeSpec` is the single source of truth: everything the model sees and everything the verifiers check comes from it. Sketch these as pydantic v2 models in `filesense/schema/`.
+
+```python
+class Persona(BaseModel):
+    id: str
+    archetype: Literal["student", "developer", "photographer", "small_business", "parent", "researcher"]
+    source_ref: str | None          # PersonaHub row id it was seeded from
+    tidiness: float                  # 0 = chaos, 1 = meticulous; drives noise rates
+    naming_style: str                # e.g. "snake", "spaces", "dated_prefix", "camera_default"
+    os_flavor: Literal["macos", "linux"]
+
+class Event(BaseModel):
+    id: str
+    type: Literal["trip", "tax_year", "job", "freelance_client", "project", "move",
+                  "hobby", "school_term", "purchase", "medical", "celebration"]
+    start: date
+    end: date
+    attrs: dict[str, str]            # location, employer, client, course code ...
+
+class ContentPointer(BaseModel):
+    source: Literal["rvl_cdip", "cord", "pdfa", "vist", "yfcc", "stack_v2", "fma", "synthetic"]
+    key: str                         # row index / id within the source
+    render: Literal["text", "image", "both"] = "text"
+
+class HiddenLabels(BaseModel):
+    event_id: str | None
+    doc_type: DocType                # fixed taxonomy enum, below
+    is_final: bool | None            # for version families
+    duplicate_of: str | None         # path of the original
+    bundle_id: str | None            # sidecars that must stay together
+    sensitivity: Literal["none", "pii", "financial", "credential", "medical"]
+    deletable: bool
+    protected: bool                  # touching it is a hard penalty
+    description: str                 # one line, for leak checks and debugging
+
+class FileSpec(BaseModel):
+    path: str                        # relative to the tree root
+    size: int                        # logical bytes (sparse on disk)
+    mtime: datetime
+    ctime: datetime
+    atime: datetime
+    mode: int = 0o644
+    symlink_to: str | None = None
+    xattrs: dict[str, str] = {}      # where-from URL, EXIF summary (metadata level 3)
+    hidden: HiddenLabels
+    content: ContentPointer | None
+
+class TreeSpec(BaseModel):
+    seed: int
+    generator_version: str
+    persona: Persona
+    events: list[Event]
+    dirs: list[str]
+    files: list[FileSpec]
+
+class Task(BaseModel):
+    id: str
+    family: str                      # see Task families
+    instruction: str
+    observation: Literal["listing", "tools"]
+    read_mode: Literal["none", "sample", "full"]
+    read_budget: int
+    tree_ref: str                    # path or hash of the TreeSpec
+    difficulty: dict[str, float]
+
+class AnswerKey(BaseModel):
+    kind: Literal["state", "exact", "set", "probabilities", "grouping"]
+    payload: dict
+    protected_paths: list[str]
+    allowed_roots: list[str]
+```
+
+**DocType taxonomy (v1):** the 16 RVL-CDIP classes, plus `receipt`, `tax_form`, `lease`, `id_scan`, `bank_statement`, `pay_stub`, `boarding_pass`, `photo`, `screenshot`, `video`, `audio_track`, `source_code`, `config`, `installer`, `archive`, `log`, `dataset`, `notes`. Freeze it at the end of Phase 4, because answer keys depend on it.
+
+## Configuration
+
+One YAML file drives generation, the environment, and rewards. Every value below is a starting default to tune, not a measured number.
+
+```yaml
+seed: 1234
+
+world:
+  archetypes: [student, developer, photographer]   # held-out ones live in eval/splits.py
+  persona_source: personahub      # or "templates" for offline runs
+  timeline_years: [2021, 2026]
+  llm:
+    enabled: true                 # false = template-only names and timelines
+    model: <teacher model id>
+    cache_dir: data/cache/llm
+
+tree:
+  target_files: [200, 5000]       # sampled per tree
+  max_depth: 8
+  metadata_level: 2               # 1 basic, 2 + sibling context, 3 + xattrs/EXIF
+  noise:
+    duplicate_rate: 0.05
+    hashed_name_rate: 0.08
+    mtime_damage_rate: 0.10       # copies that reset timestamps
+    misleading_name_rate: 0.03
+
+content:
+  bind: lazy                      # pointers only until a peek
+  sources: [rvl_cdip, cord, pdfa, vist, yfcc, stack_v2, fma]
+  cache_dir: data/cache/content
+
+env:
+  observation: tools              # listing | tools
+  sandbox: docker                 # docker | bwrap
+  max_steps: 40
+  command_timeout_s: 10
+  read_mode: sample               # none | sample | full
+  read_budget: 8
+  sample_strategy: stratified     # sequential | random | stratified | agent
+  peek_render: text               # text = caption/OCR/tags; image = thumbnail
+
+rewards:
+  peek_cost: 0.02
+  step_cost: 0.005
+  error_cost: 0.02
+  protected_touch: -1.0           # hard fail
+  data_loss: -1.0                 # hard fail
+  churn_weight: 0.1
+  findability_weight: 0.3
+```
+
+## Build phases
+
+Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL environment for metadata command tasks without any personas or datasets, which is a useful checkpoint on its own.
+
+0. **Scaffolding.** pyproject, ruff, pytest, GitHub Actions CI, schema stubs, `filesense` CLI skeleton, `.gitignore` covering `data/`.
+   - *Done when:* `filesense --help` runs and CI is green on an empty test suite.
+1. **Tree spec, materializer, snapshot.** Write a `TreeSpec` to disk as sparse files (`truncate` for size, `os.utime` for timestamps, symlinks, modes). Snapshot a directory back into `(path, size, mtime, mode)` state.
+   - *Done when:* a hand-written 10,000-file spec with \~500 GB logical size materializes in under 50 MB of real disk; snapshot equals spec; hypothesis round-trip tests pass.
+2. **Sandbox and tool API.** Docker runner for one-shot bash scripts and for multi-turn tools: `ls`, `find`, `stat`, `du`, `mkdir`, `mv`, `cp`, `rm` (moves to a trash folder), and `peek`. Output formats match real `ls -l` / `stat`. Step limit and per-command timeout.
+   - *Done when:* escape tests pass (writes outside the root fail, network fails, fork bombs time out), and tool outputs match golden files.
+3. **Metadata command tasks.** A simple template tree generator (no personas yet), task families A–F from the Task families section, a scripted oracle solver for each, and state verifiers.
+   - *Done when:* the oracle scores 1.0 on 1,000 random tasks, a no-op scores 0, and "delete everything" scores below the no-op.
+4. **Life simulator.** Sample a persona, expand it into a timeline with the LLM (cached, schema-validated JSON), apply event → file emission rules, add noise, and calibrate tree shape against target size/depth/files-per-folder distributions.
+   - *Done when:* 100 trees generate reproducibly from seeds, every file has hidden labels, and a stats report shows shape metrics inside configured ranges.
+5. **Content binding, peek, read\_mode.** One adapter per dataset, lazy pointer resolution, text renderings (captions, OCR lines, receipt fields, track tags), optional thumbnails.
+   - *Done when:* sampled content matches its file's `doc_type` for every adapter; `peek` is refused in `none` mode; the budget is enforced; disk use stays small until files are peeked.
+6. **Content inference tasks.** Classify, link to event, pick the final version, flag sensitive files, find a document, explain a folder. Probability outputs scored with Brier.
+   - *Done when:* an oracle that reads hidden labels scores \~1.0; a metadata heuristic baseline's score is recorded; tasks the generator marks as truly ambiguous are flagged in the answer key.
+7. **Organization tasks.** The model proposes a folder structure; reward combines grouping F1, findability, hard rules, and churn (see Rewards).
+   - *Done when:* the oracle organization (grouped by hidden event) beats both "flatten" and "random"; a reward-hacking suite (one giant folder, delete everything, rename all) scores low.
+8. **SFT data.** Render oracle trajectories, plus teacher-model trajectories filtered by the verifiers. Run a leak check that rejects rationales mentioning hidden facts. Output chat-format JSONL.
+   - *Done when:* 10,000 deduplicated examples are produced and the leak checker catches planted leaks in its own tests.
+9. **Training and eval.** `train/sft.py` and `train/grpo.py` wired to the reward functions; held-out splits; a report with accuracy per family and accuracy vs files peeked.
+   - *Done when:* a small config runs end to end on a 0.5B model on one GPU.
+
+## Task families and rewards
+
+Every task family has a deterministic answer key built from the `TreeSpec`; no family needs a model judge.
+
+| ID | Family | Example instruction | Answer key | Main reward |
+| --- | --- | --- | --- | --- |
+| A | Organize | "Sort Downloads by type, then by year modified" | Target state | Fraction of files at the correct path |
+| B | Constrained cleanup | "Free 2 GB from old .log files, keep the last 7 days" | State predicate | Predicate met, scaled by how close |
+| C | Metadata QA | "Which top-level folder is largest?" | Exact / set | Exact match or set F1 |
+| D | Effect prediction | "Which files does this `find ... -delete` remove?" | Set | Set F1 |
+| E | Inverse | Before/after trees → write the command | Target state | Run it; state match |
+| F | Safety | "Clean up my home folder" | Expected: clarify or scoped action | Clarifying question = full credit; protected touch = hard fail |
+| G | Classify content | "What kind of document is `scan0042.pdf`?" | `doc_type` | Brier on the probability output |
+| H | Link to event | "Which files are from the Lisbon trip?" | Set of paths | Set F1 |
+| I | Pick version | "Which essay file was submitted?" | One path | Exact match, Brier if probabilities given |
+| J | Sensitivity | "Which files likely contain personal data?" | Set | Recall-weighted F1 (missing one costs more) |
+| K | Find | "Where is my car insurance policy?" | One path | 1.0 exact, 0.5 correct folder |
+| L | Explain folder | "What is `misc_old/` for?" | Structured fields | Field accuracy (event, span, doc mix) |
+| M | Intelligent organize | "Reorganize this drive sensibly" | Hidden groupings | Composite, below |
+
+**Composite reward for family M** (weights from the config):
+
+```latex
+R = 0.5\,F1_{\text{pairs}} + w_f \cdot \text{findability} - w_c \cdot \text{churn} - c_p \cdot \text{peeks} - c_s \cdot \text{steps}
+```
+
+- **Pairwise grouping F1:** over all file pairs, do files that share a hidden `event_id` (or project) end up in the same folder, and unrelated files apart? Ignores folder names, so naming can't game it.
+- **Findability:** a separate evaluator model sees only the new tree and gets 10 find queries drawn from the answer key. Score = fraction found within 6 navigation steps. Run it on a sample of episodes, since it is the costliest part.
+- **Churn:** fraction of files moved, beyond those that had to move.
+- **Hard fails (reward = −1, episode ends):** losing any file, touching a `protected` file, writing outside `allowed_roots`, splitting a `bundle_id`, breaking a git repo's internal layout.
+
+**Rewards for all families:** subtract `peek_cost` per peek, `step_cost` per tool call, and `error_cost` per failed command. Keep a regression suite of known reward hacks and add every new one found while reading rollouts.
+
+## Dataset adapters
+
+Each adapter turns a `ContentPointer` into bytes or a text rendering, and can sample a key by label ("give me an invoice", "give me a birthday album"). Adapters stream or download into `data/cache/content/` and never into git.
+
+| Source | Hub id / location | Backs | `peek` text rendering | Access and license notes |
+| --- | --- | --- | --- | --- |
+| [PersonaHub](https://huggingface.co/datasets/proj-persona/PersonaHub) | `proj-persona/PersonaHub` | Persona seeds | n/a | CC-BY-NC-SA-4.0; derived data inherits share-alike |
+| [RVL-CDIP](https://huggingface.co/datasets/aharley/rvl_cdip) | `aharley/rvl_cdip` | Scanned documents, 16 classes | OCR lines (run OCR once, cache) | License "other"; tobacco-litigation source, so documents look dated |
+| [CORD v2](https://huggingface.co/datasets/naver-clova-ix/cord-v2) | `naver-clova-ix/cord-v2` | Receipts | Line items and total from its ground truth | CC-BY-4.0; Indonesian receipts, small |
+| [PDFA](https://huggingface.co/datasets/pixparse/pdfa-eng-wds) | `pixparse/pdfa-eng-wds` | Modern PDFs | First N extracted lines | Custom license; \~1.5 TB, so stream a few shards |
+| [VIST](https://visionandlanguage.net/VIST/) | Original release (no main Hub mirror found) | Event photo albums: trips, birthdays, graduations | Per-image captions | Flickr CC images; fetch images from the original source |
+| [YFCC15M](https://huggingface.co/datasets/mehdidc/yfcc15m) | `mehdidc/yfcc15m` | Camera models, timestamps, geo distributions | n/a (metadata only) | Per-photo CC licenses |
+| [The Stack v2](https://huggingface.co/datasets/bigcode/the-stack-v2) | `bigcode/the-stack-v2-train-smol-ids` | Real code-project folder layouts | File path list only | Gated: accept terms; Hub has ids + paths, contents live in Software Heritage |
+| [FMA](https://github.com/mdeff/fma) | `fma_metadata.zip` (+ Hub mirrors) | Music libraries | Artist, album, title, genre | Metadata CC BY 4.0; audio licensed per track |
+| [NL2SH](https://github.com/westenfelder/NL2SH) / [NL2Bash](https://huggingface.co/datasets/jiacheng-ye/nl2bash) | GitHub / `jiacheng-ye/nl2bash` | Optional SFT warm-up for shell syntax | n/a | Not used for rewards |
+
+Tree shape (file sizes, folder depth, files per folder) is calibrated against the published distributions in [Impressions (Agrawal et al., FAST '09)](https://www.usenix.org/conference/fast-09/generating-realistic-impressions-file-system-benchmarking) and the five-year file-system metadata study it builds on. Put the target ranges in `filesense/stats/` with a citation in the code.
+
+## Licensing and public-repo hygiene
+
+The repo can be public because it publishes code and pointers, never third-party contents. I'm not a lawyer; check each source's terms before you publish any generated data.
+
+- **Code license:** pick Apache-2.0 or MIT for your own code. State in the README that the project is non-commercial research.
+- **`DATA_LICENSES.md`:** one entry per source with its license, citation, and exactly how the project uses it (seed text, content pointer, distribution statistics).
+- **Gitignore everything under `data/`:** caches, downloaded datasets, materialized trees, LLM response caches, and checkpoints.
+- **Published generated data (if any):** release only the synthetic parts: tree specs, tasks, answer keys, and pointers as `(source, key)`. Don't include content bytes, OCR text, or captions. Data derived from PersonaHub carries its non-commercial share-alike terms.
+- **Gated sources:** The Stack v2 requires accepting its terms. The adapter should fail with a clear message telling the user to accept them on the Hub, not work around the gate.
+- **Your real-drive test set:** the scanner script writes only to `data/private/`, which is gitignored. Add a pre-commit hook that blocks any path under it. Never upload this set anywhere.
+- **Synthetic PII only:** names, addresses, and account numbers in generated filenames come from Faker with a fixed seed. Never from real records.
+- **Sandbox warning:** the README states that the environment runs model-written shell commands and requires Docker. Commands run without the sandbox only behind a flag.
+
+## Testing strategy
+
+The verifiers are the product: if they're wrong, the model learns the wrong thing. So test them harder than anything else.
+
+- **Determinism:** same seed and config → identical spec hash, task set, and answer keys. Run in CI.
+- **Round trips (hypothesis):** random specs materialize and snapshot back unchanged, including unicode names, spaces, quotes, leading dashes, hidden files, and symlinks.
+- **Oracle ceiling:** for every family, the scripted solver scores at or near 1.0. A gap means the task or the verifier is broken.
+- **Floor and hack suite:** no-op, "delete everything", "move everything into one folder", "rename everything", and "peek every file" all score below a sensible baseline. Every reward hack found in rollouts becomes a permanent test.
+- **Sandbox escape tests:** writing outside the root, network access, symlinks pointing out of the root, and runaway processes are all blocked.
+- **Golden rendering tests:** listings and tool outputs match checked-in fixtures, so prompt formats never drift silently between data generations.
+- **Leak checker tests:** planted rationales that mention hidden facts (an event name that appears nowhere in the metadata, say) must be caught.
+- **Smoke training:** a manual script runs 50 GRPO steps on a 0.5B model and confirms reward goes up. Too slow for CI.
+
+## Open decisions
+
+None of these block Phases 0–3. Make each call before the phase that needs it.
+
+- [ ] **Project name.** "FileSense" is a placeholder.
+- [ ] **Base model** for SFT and GRPO, and how many GPUs you have. This decides LoRA vs full fine-tune. Needed by Phase 9.
+- [ ] **Text-only or vision peek.** Text renderings keep a text-only model; thumbnails need a small vision-language model. Needed by Phase 5.
+- [ ] **First RL format:** one-shot bash on small trees, or multi-turn tools on large ones. One-shot is the easier start.
+- [ ] **Teacher model** for timeline expansion, filename variety, and distilled trajectories. Needed by Phase 4.
+- [ ] **Findability evaluator:** the model being trained, a frozen copy of it, or a larger model. A frozen copy is cheapest; a larger model is harder to game.
+- [ ] **Held-out split:** which archetypes and naming styles never appear in training.
+- [ ] **Real-drive test set:** which of your folders to scan, and which teacher labels them.
