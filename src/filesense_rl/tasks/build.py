@@ -1,0 +1,90 @@
+"""Build tasks: a template tree per task, a family, and the first template that fits.
+
+Task i of a run depends only on (seed, i), so runs are reproducible and any slice of a
+run can be regenerated on its own.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+
+from filesense_rl.emit.template import TemplateConfig, template_tree
+from filesense_rl.schema import AnswerKey, Task, TreeSpec, check_key, spec_hash
+from filesense_rl.tasks import organize
+from filesense_rl.tasks.common import Template
+
+FAMILIES: dict[str, list[Template]] = {
+    "A": organize.TEMPLATES,
+}
+
+MAX_ATTEMPTS = 50  # fresh trees to try before giving up on a task
+
+
+@dataclass(frozen=True)
+class TaskRecord:
+    spec: TreeSpec
+    task: Task
+    key: AnswerKey
+
+
+def derive_seed(*parts: object) -> int:
+    digest = hashlib.sha256(":".join(map(str, parts)).encode()).hexdigest()
+    return int(digest[:12], 16)
+
+
+def build_on(spec: TreeSpec, family: str, rng: random.Random) -> TaskRecord | None:
+    """A task of `family` on `spec`, or None if no template fits this tree."""
+    templates = list(FAMILIES[family])
+    rng.shuffle(templates)
+    for template in templates:
+        built = template(spec, rng)
+        if built is None:
+            continue
+        check_key(spec, built.key)
+        tree_ref = spec_hash(spec)
+        content = json.dumps(
+            {"tree": tree_ref, "instruction": built.instruction, "key": built.key.model_dump()},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        digest = hashlib.sha256(content.encode()).hexdigest()[:10]
+        task = Task(
+            id=f"{family}.{built.template}.{digest}",
+            family=family,
+            instruction=built.instruction,
+            observation="listing",
+            read_mode="none",
+            read_budget=0,
+            tree_ref=tree_ref,
+            difficulty=built.difficulty,
+        )
+        return TaskRecord(spec, task, built.key)
+    return None
+
+
+def build_task(seed: int, index: int, family: str, cfg: TemplateConfig | None = None) -> TaskRecord:
+    for attempt in range(MAX_ATTEMPTS):
+        tree_seed = derive_seed(seed, index, attempt)
+        spec = template_tree(tree_seed, cfg)
+        rng = random.Random(f"task:{tree_seed}:{family}")
+        record = build_on(spec, family, rng)
+        if record is not None:
+            return record
+    raise RuntimeError(f"no {family} task fits {MAX_ATTEMPTS} trees (seed {seed}, task {index})")
+
+
+def generate(
+    seed: int,
+    n: int,
+    families: Sequence[str] | None = None,
+    cfg: TemplateConfig | None = None,
+) -> Iterator[TaskRecord]:
+    """n tasks, cycling through `families` (default: all) for an even mix."""
+    fams = list(families or FAMILIES)
+    for i in range(n):
+        yield build_task(seed, i, fams[i % len(fams)], cfg)

@@ -138,6 +138,7 @@ def test_check_key_accepts_a_good_key() -> None:
         (state({"path": "link", "target": "link2", "mode": 0o755}), "symlinks"),
         (state({"path": "Downloads/a.pdf", "target": "link"}), "two files at one path"),
         (state({"path": "Downloads/a.pdf", "target": "Downloads"}), "existing dir"),
+        (state({"path": "Downloads/a.pdf", "target": "Downloads/b.zip/a.pdf"}), "inside a file"),
         (key("predicate", {"eligible": ["nope"]}), "not in the tree"),
         (key("predicate", {"eligible": [".ssh/id_ed25519"]}), "protected"),
         (key("predicate", {"eligible": ["Downloads/a.pdf"], "min_bytes": 101}), "min_bytes"),

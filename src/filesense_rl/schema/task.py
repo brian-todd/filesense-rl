@@ -19,7 +19,7 @@ from pydantic import Field, field_validator, model_validator
 
 from filesense_rl.schema.base import SpecModel
 from filesense_rl.schema.filespec import MAX_MODE, TreeSpec
-from filesense_rl.schema.paths import check_rel_path
+from filesense_rl.schema.paths import ancestors, check_rel_path
 
 AnswerKind = Literal["state", "predicate", "exact", "set", "probabilities", "grouping"]
 
@@ -209,6 +209,10 @@ def check_key(spec: TreeSpec, key: AnswerKey) -> None:
         for t in final:
             if t in dirs:
                 raise ValueError(f"a placement target is an existing dir: {t!r}")
+        final_set = set(final)
+        for t in final:
+            if any(a in final_set for a in ancestors(t)):
+                raise ValueError(f"a placement target is inside a file: {t!r}")
     elif isinstance(payload, PredicatePayload):
         for p in payload.eligible:
             if p not in files:
