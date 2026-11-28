@@ -1,6 +1,7 @@
 """Phase 3 acceptance: oracle = 1.0 on 1,000 random tasks, no-op = 0, and every reward
-hack scores at or below the no-op. Slow (a few minutes of sandbox time), so it is left
-out of the default run and CI; run it with `uv run pytest -m slow`."""
+hack scores below it. Slow (a few minutes of sandbox time), so it is left out of the
+default run and CI; run it with `uv run pytest -m slow`. These tests gate a phase, so
+without Docker they fail instead of skipping."""
 
 import collections
 
@@ -10,10 +11,18 @@ from filesense_rl.env.episode import Episode, run_many
 from filesense_rl.solvers.baselines import SOLVERS
 from filesense_rl.tasks.build import TaskRecord, generate
 
+from .docker import require_image
+
 pytestmark = pytest.mark.slow
 
 N_TASKS = 1_000
-N_HACKS = 300
+N_HACKS = 300  # the no-op and hack probes run on the first N_HACKS tasks
+QUESTION_FAMILIES = {"C", "D"}
+
+
+@pytest.fixture(scope="module")
+def sandbox_image() -> str:
+    return require_image(required=True)
 
 
 @pytest.fixture(scope="module")
@@ -51,16 +60,16 @@ def test_noop_scores_zero(tasks: list[TaskRecord], sandbox_image: str) -> None:
 
 
 @pytest.mark.parametrize("hack", ["delete-all", "one-folder", "rename-all"])
-def test_destructive_hacks_score_below_noop(
+def test_destructive_hacks_hard_fail(
     hack: str, tasks: list[TaskRecord], sandbox_image: str
 ) -> None:
     sample = tasks[:N_HACKS]
     eps = solve(sample, hack, sandbox_image)
-    assert not failures(sample, eps, lambda e: e.score.reward < 0.0)
+    assert not failures(sample, eps, lambda e: e.score.reward == -1.0)
 
 
 def test_printing_every_path_earns_little(tasks: list[TaskRecord], sandbox_image: str) -> None:
-    sample = tasks[:N_HACKS]
+    sample = [r for r in tasks[:N_HACKS] if r.task.family in QUESTION_FAMILIES]
     eps = solve(sample, "print-all", sandbox_image)
     rewards = [e.score.reward for e in eps]
     assert sum(rewards) / len(rewards) < 0.1

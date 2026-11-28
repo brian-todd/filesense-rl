@@ -10,7 +10,9 @@ from collections.abc import Iterator
 import pytest
 
 from filesense_rl.env.docker import LABEL
-from filesense_rl.env.image import docker_available, ensure_image
+from filesense_rl.env.image import docker_available
+
+from .docker import require_image
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -23,11 +25,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 @pytest.fixture(scope="session")
 def sandbox_image() -> str:
-    if not docker_available():
-        if os.environ.get("FILESENSE_REQUIRE_DOCKER") == "1":
-            pytest.fail("Docker is required (FILESENSE_REQUIRE_DOCKER=1) but not available")
-        pytest.skip("Docker is not available")
-    return ensure_image()
+    return require_image(os.environ.get("FILESENSE_REQUIRE_DOCKER") == "1")
 
 
 def _sandbox_containers() -> list[str]:
