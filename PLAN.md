@@ -287,7 +287,7 @@ Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL 
      - **Cleanup:** each command runs under `timeout -s KILL`, then a builtin `kill -9 -1` removes every leftover user process (background jobs, setsid escapes, fork bombs) before the exec returns.
      - **Tools:** real GNU programs called with an argv, never a shell. `find`'s write/exec actions are refused. `rm` moves operands to `~/.Trash/` with GNU-matching messages. `peek` resolves file identity (preserved by `mv` and the `cp` tool), refuses in `read_mode: none`, enforces `read_budget` in `sample` mode, and is unlimited in `full`. Until Phase 5 binds content, it has nothing to show.
      - **Determinism:** output is `LANG=C.UTF-8`, `TZ=UTC`, `QUOTING_STYLE=shell-escape`, with GNU output for every persona. Golden transcripts normalize only the tmpfs device number.
-     - **Performance:** about 2 s to start a sandbox and write a small tree, and about 0.1 s per tool call.
+     - **Performance:** about 0.3 s to start a sandbox and write a tree (including the 10,000-file / 500 GB tree), and about 50 ms per tool call.
 3. **Metadata command tasks.** A simple template tree generator (no personas yet), task families A–F from the Task families section, a scripted oracle solver for each, and state verifiers.
    - *Done when:* the oracle scores 1.0 on 1,000 random tasks, a no-op scores 0, and "delete everything" scores below the no-op.
 4. **Life simulator.** Sample a persona, expand it into a timeline with the LLM (cached, schema-validated JSON), apply event → file emission rules, add noise, and calibrate tree shape against target size/depth/files-per-folder distributions.
@@ -399,7 +399,7 @@ None of these block Phases 0–3. Make each call before the phase that needs it.
 Optional work deliberately left out of the phases above. Pick up only when a phase needs it.
 
 - **Unsafe local runner:** run commands without the sandbox, behind an explicit flag (the README promises this). Optional, near the end.
-- **Sandbox throughput:** a pool of warm containers, if GRPO rollouts across GPUs are bottlenecked on the ~2 s sandbox start.
+- **Sandbox throughput:** a pool of warm containers, if GRPO rollouts across GPUs are bottlenecked on sandbox start (~0.3 s) or per-call latency (~50 ms).
 - **bubblewrap backend** (`env.sandbox: bwrap`).
 - **BSD-style output for macOS personas,** and a `/Users/<name>` home.
 - **A `cd` tool:** tools resolve paths relative to `~` today.
