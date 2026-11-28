@@ -6,26 +6,7 @@ from pydantic import ValidationError
 
 from filesense_rl.schema import load_spec, save_spec, spec_hash
 
-from .factories import T0, file, tree
-
-AWKWARD_NAMES = [
-    "has space.txt",
-    " leading space",
-    "trailing space ",
-    "-rf",
-    "--help",
-    ".hidden",
-    "it's.txt",
-    'say "hi".txt',
-    "back\\slash",
-    "*glob?[x]",
-    "$HOME",
-    "new\nline",
-    "名前.txt",
-    "émoji 😀.png",
-    "a" * 255,
-    "é" * 127,  # 254 bytes
-]
+from .factories import AWKWARD_NAMES, T0, file, tree
 
 
 @pytest.mark.parametrize("name", AWKWARD_NAMES)

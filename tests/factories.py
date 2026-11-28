@@ -9,6 +9,26 @@ from filesense_rl.schema import DocType, FileSpec, HiddenLabels, Persona, TreeSp
 
 T0 = datetime(2024, 3, 1, 12, 0, 0, tzinfo=UTC)
 
+# Legal but awkward file names every layer must survive.
+AWKWARD_NAMES = [
+    "has space.txt",
+    " leading space",
+    "trailing space ",
+    "-rf",
+    "--help",
+    ".hidden",
+    "it's.txt",
+    'say "hi".txt',
+    "back\\slash",
+    "*glob?[x]",
+    "$HOME",
+    "new\nline",
+    "名前.txt",
+    "émoji 😀.png",
+    "a" * 255,
+    "é" * 127,  # 254 bytes
+]
+
 
 def labels(**overrides: Any) -> HiddenLabels:
     fields: dict[str, Any] = {
