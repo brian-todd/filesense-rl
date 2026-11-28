@@ -1,6 +1,7 @@
 """Pydantic models: persona, event, file spec, tree spec, task, answer key."""
 
 from filesense_rl.schema.doctype import DocType
+from filesense_rl.schema.env import EnvConfig, StepResult
 from filesense_rl.schema.event import Event
 from filesense_rl.schema.filespec import (
     ContentPointer,
@@ -20,11 +21,13 @@ __all__ = [
     "DirSpec",
     "DirState",
     "DocType",
+    "EnvConfig",
     "Event",
     "FileSpec",
     "FileState",
     "HiddenLabels",
     "Persona",
+    "StepResult",
     "Task",
     "TreeSpec",
     "TreeState",

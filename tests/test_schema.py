@@ -1,7 +1,9 @@
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
-from filesense_rl.schema import DocType, TreeSpec
+from filesense_rl.schema import DocType, EnvConfig, StepResult, TreeSpec
 
 from .factories import T0, file, tree
 
@@ -25,3 +27,28 @@ def test_unknown_fields_rejected() -> None:
     data["persona"]["tidyness"] = 0.3
     with pytest.raises(ValidationError, match="tidyness"):
         TreeSpec.model_validate(data)
+
+
+def test_env_config_defaults_match_plan() -> None:
+    cfg = EnvConfig()
+    assert (cfg.max_steps, cfg.command_timeout_s, cfg.read_mode, cfg.read_budget) == (
+        40,
+        10.0,
+        "sample",
+        8,
+    )
+    with pytest.raises(ValidationError):
+        EnvConfig(max_steps=0)
+    with pytest.raises(ValidationError):
+        EnvConfig.model_validate({"max_stepz": 3})
+
+
+def _step(exit_code: int | None, **kw: Any) -> StepResult:
+    return StepResult(index=0, tool="ls", argv=[], stdout="", stderr="", exit_code=exit_code, **kw)
+
+
+def test_step_result_ok() -> None:
+    assert _step(0).ok
+    assert not _step(1).ok
+    assert not _step(None, refused="step limit").ok
+    assert not _step(None, timed_out=True).ok
