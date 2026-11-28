@@ -6,31 +6,8 @@ import os
 import stat
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
-
 from filesense_rl.fs.times import to_ns
-from filesense_rl.schema import TreeSpec
-
-
-class FileState(BaseModel):
-    """What the filesystem records about one non-directory entry."""
-
-    model_config = ConfigDict(frozen=True)
-
-    path: str
-    size: int  # 0 for symlinks, matching the spec convention
-    mtime_ns: int
-    mode: int | None  # permission bits; None for symlinks (not settable on Linux)
-    symlink_to: str | None = None
-
-
-class TreeState(BaseModel):
-    """Canonical (sorted) state of a tree: directly comparable with `==`."""
-
-    model_config = ConfigDict(frozen=True)
-
-    dirs: tuple[str, ...]
-    files: tuple[FileState, ...]
+from filesense_rl.schema import FileState, TreeSpec, TreeState
 
 
 def _canonical(dirs: list[str], files: list[FileState]) -> TreeState:
