@@ -11,8 +11,7 @@ Read it before starting a phase. If the code and PLAN.md disagree, stop and ask.
 - **Deterministic by seed.** Same config + seed → identical spec hash, tasks, and answer keys.
   No unseeded randomness, no wall-clock time, no dict/set-order dependence in outputs.
   LLM calls are cached on disk keyed by hash(prompt, model).
-- **Schemas are contracts.** Models live in `src/filesense_rl/schema/` as sketched in PLAN.md
-  (PLAN.md's `filesense/` package maps to `src/filesense_rl/`).
+- **Schemas are contracts.** Models live in `src/filesense_rl/schema/` as described in PLAN.md.
   Never change a schema silently: propose the change and get approval first.
 - **Tests gate every phase.** A phase is done only when its acceptance criteria pass as
   automated tests. Run `uv run ruff check`, `uv run ruff format --check`, `uv run ty check`,
