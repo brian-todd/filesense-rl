@@ -5,27 +5,36 @@ what it can't see. These policies still know the key, and use it to choose what 
 at, but they claim only what the episode shows:
 
 - a file's type, version, or sensitivity counts as shown if the metadata heuristic reads
-  it from the name (`heuristic.guess_type`), or once the file is peeked;
-- a file's tie to an event (H, M) counts as shown through `evidence.link`: by path or
-  date from the listing, or by content once peeked; untied files are left out (H) or
+  it from the name (`heuristic.guess_type`), or once the file is peeked; only files
+  with a preview are peeked, and I needs each draft's TODOs to show (and none on the
+  submitted version);
+- a file's tie to an event (H, L's event type, M) counts as shown through
+  `evidence.link`: by path or date from the listing, or by what this episode's peek
+  shows (the resolver's text, a real photo's caption, or only the lines a page
+  thumbnail draws; a photo thumbnail shows no text); untied files are left out (H) or
   left where they are (M);
+- K answers from a name only when exactly one file's name matches; several matches are
+  peeked apart, and a match that isn't the file leaves nothing to go on;
 - a new folder (M) is named for its event only if every word of the name, and each of
   the event's names in it whole, has shown up in the listing or a peek, and by the
-  event's month otherwise; a file gets its title
-  back only if its peek showed the title.
+  event's month otherwise; a file gets its title back only if its peek showed the title.
+  M always peeks text.
 
 Peeks stay within the read budget (cheapest evidence first). Each step carries a short
 templated rationale (`ToolCall.why`); `VOCAB` holds the templates' own words for the
 leak check. `grounded_policy` returns None when the key can't be reached with evidence
-at all (K's file is past the peek budget, L's key is ambiguous, M has nothing to move).
+at all (K's file is past the peek budget, L's key is ambiguous or its event type
+unshown, M has nothing to move).
 """
 
 from __future__ import annotations
 
 import posixpath
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import date
 
+from filesense_rl.content.resolve import Resolver, peek_shows
 from filesense_rl.env.agent import Action, Answer, Policy, ToolCall
 from filesense_rl.render.listing import shell_escape
 from filesense_rl.render.prompt import episode_messages
@@ -74,6 +83,10 @@ PEEK_SEARCH = (
     "No file name matches the request, so I'll peek at the {ext} files in {folder} with "
     "unhelpful names."
 )
+PEEK_SEARCH_ANY = (
+    "No file name matches the request, so I'll peek at the files in {folder} with unhelpful names."
+)
+PEEK_MATCHES = "Several file names match the request, so I'll peek to tell them apart."
 PEEK_SEARCH_NEXT = "Not {name}; I'll try the next one."
 FOUND = "{name} is the one, going by its content."
 PEEK_WHAT = "{name}'s name doesn't say what it is; I'll peek at it."
@@ -87,9 +100,13 @@ ORGANIZED = "Everything that belongs together now shares a folder, and the rest 
 
 VOCAB: tuple[str, ...] = (
     NAME_SAYS, PEEK_TYPE, CONTENT_SAYS, PEEK_TIE, TIED, PEEK_NEWEST, PEEK_NEXT, FINISHED,
-    PEEK_PERSONAL, PERSONAL_FILES, NAME_MATCHES, PEEK_SEARCH, PEEK_SEARCH_NEXT, FOUND,
+    PEEK_PERSONAL, PERSONAL_FILES, NAME_MATCHES, PEEK_SEARCH, PEEK_SEARCH_ANY, PEEK_MATCHES,
+    PEEK_SEARCH_NEXT, FOUND,
     PEEK_WHAT, FOLDER_IS, PEEK_EVENT, PEEK_TITLE, MAKE_FOLDERS, GATHER, RETITLE, ORGANIZED,
     *CATEGORY.values(), "Other", "done", "the home folder",
+    # The skeleton of the folder names M makes from `evidence.describe`.
+    "trip to", "in", "work for", "taxes", "visit at", "project", "move from", "job at",
+    "term at", "hobby", "buying the",
 )  # fmt: skip
 
 ANSWER_CONFIDENCE = 0.9  # a type read from a name alone (names can mislead)
@@ -142,45 +159,78 @@ def _peeks(paths: list[str], why: Callable[[int, str], str]) -> list[ToolCall]:
 # ------------------------------------------------------------------ G-L --
 
 
-def _classify(r: TaskRecord) -> Policy:
-    p = r.key.typed_payload()
+@dataclass
+class _Ctx:
+    """A task, and what a peek of each file would show in its episode."""
+
+    r: TaskRecord
+    resolver: Resolver
+    image: bool  # peeks return thumbnails where a file can be drawn
+    _seen: dict[str, str | None] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.by_path = {f.path: f for f in self.r.spec.files}
+        self.events = {ev.id: ev for ev in self.r.spec.events}
+
+    def shows(self, f: FileSpec) -> str | None:
+        """The text a peek of `f` shows ("" for a photo thumbnail), None if no preview."""
+        if f.path not in self._seen:
+            self._seen[f.path] = peek_shows(self.resolver, self.r.spec, f, self.image)
+        return self._seen[f.path]
+
+    def peekable(self, path: str) -> bool:
+        return self.shows(self.by_path[path]) is not None
+
+    def event_of(self, path: str) -> Event:
+        return self.events[self.by_path[path].hidden.event_id or ""]
+
+    def link(self, path: str) -> str | None:
+        """What ties `path` to its event in this episode (a peek shows what `shows` says)."""
+        return link(self.r.spec, self.by_path[path], self.event_of(path), self.shows)
+
+
+def _classify(c: _Ctx) -> Policy | None:
+    p = c.r.key.typed_payload()
     assert isinstance(p, ProbabilitiesPayload)
-    target = mentioned(r.spec, r.task.instruction, dirs=False)
+    target = mentioned(c.r.spec, c.r.task.instruction, dirs=False)
     name = _name(target)
     guess = guess_type(target)
     if guess is not None and guess.value == p.answer:
         why = _fill(NAME_SAYS, name=name, type=_a(p.answer))
         return staged([], lambda _: [Answer(_probs(p.options, p.answer, ANSWER_CONFIDENCE), why)])
+    if not c.peekable(target):
+        return None  # nothing would show what it is
     peek = ToolCall("peek", [target], _fill(PEEK_TYPE, name=name))
     why = _fill(CONTENT_SAYS, type=_a(p.answer))
     return staged([peek], lambda _: [Answer(f"{p.answer} 1\n", why)])
 
 
-def _link(r: TaskRecord) -> Policy | None:
-    p = r.key.typed_payload()
+def _link(c: _Ctx) -> Policy | None:
+    p = c.r.key.typed_payload()
     assert isinstance(p, AnswerPayload)
-    by_path = {f.path: f for f in r.spec.files}
-    events = {ev.id: ev for ev in r.spec.events}
-    ev = events[by_path[p.answer[0]].hidden.event_id or ""]
-    links = {a: link(r.spec, by_path[a], ev) for a in p.answer}
+    links = {a: c.link(a) for a in p.answer}
     shown = [a for a, k in links.items() if k in ("path", "date")]
     peek = sorted(a for a, k in links.items() if k == "content")[:READ_BUDGET]
     if not shown and not peek:
         return None
-    event = describe(ev)
+    event = describe(c.event_of(p.answer[0]))
     calls = _peeks(peek, lambda _i, a: _fill(PEEK_TIE, name=_name(a), event=event))
     answer = "".join(f"{a}\n" for a in sorted([*shown, *peek]))
     return staged(calls, lambda _: [Answer(answer, TIED)])
 
 
-def _version(r: TaskRecord) -> Policy | None:
-    p = r.key.typed_payload()
+def _version(c: _Ctx) -> Policy | None:
+    p = c.r.key.typed_payload()
     assert isinstance(p, ProbabilitiesPayload)
-    by_path = {f.path: f for f in r.spec.files}
-    newest = sorted(p.options, key=lambda o: (by_path[o].mtime, o), reverse=True)
+    newest = sorted(p.options, key=lambda o: (c.by_path[o].mtime, o), reverse=True)
     order = newest[: newest.index(p.answer) + 1]
     if len(order) > READ_BUDGET:
         return None
+    # Each newer draft must show its TODOs, and the submitted one must show none.
+    for o in order:
+        text = c.shows(c.by_path[o])
+        if text is None or ("[TODO" in text) == (o == p.answer):
+            return None
 
     def why(i: int, _o: str) -> str:
         return PEEK_NEWEST if i == 0 else _fill(PEEK_NEXT, name=_name(order[i - 1]))
@@ -189,44 +239,53 @@ def _version(r: TaskRecord) -> Policy | None:
     return staged(_peeks(order, why), lambda _: [Answer(f"{p.answer} 1\n", done)])
 
 
-def _sensitive(r: TaskRecord) -> Policy | None:
-    p = r.key.typed_payload()
+def _sensitive(c: _Ctx) -> Policy | None:
+    p = c.r.key.typed_payload()
     assert isinstance(p, AnswerPayload)
-    by_path = {f.path: f for f in r.spec.files}
     shown = [a for a in p.answer if guess_type(a) in PERSONAL]
-    peek = sorted(a for a in p.answer if a not in shown and by_path[a].content is not None)
-    peek = peek[:READ_BUDGET]
+    peek = sorted(a for a in p.answer if a not in shown and c.peekable(a))[:READ_BUDGET]
     calls = _peeks(peek, lambda _i, a: _fill(PEEK_PERSONAL, name=_name(a)))
     answer = "".join(f"{a}\n" for a in sorted([*shown, *peek]))
     return staged(calls, lambda _: [Answer(answer, PERSONAL_FILES)])
 
 
-def _find(r: TaskRecord) -> Policy | None:
-    p = r.key.typed_payload()
+def _find(c: _Ctx) -> Policy | None:
+    p = c.r.key.typed_payload()
     assert isinstance(p, AnswerPayload)
     target = p.answer[0]
-    ask = words(r.task.instruction.split('"', 2)[1])
-    named = [f.path for f in r.spec.files if f" {ask} " in f" {words(f.path)} "]
-    if named and named[0] == target:
+    if not c.peekable(target):
+        return None
+    ask = words(c.r.task.instruction.split('"', 2)[1])
+    named = sorted(f.path for f in c.r.spec.files if f" {ask} " in f" {words(f.path)} ")
+    if named == [target]:
         matched = _fill(NAME_MATCHES, name=_name(target))
         return staged([], lambda _: [Answer(f"{target}\n", matched)])
     folder, ext = posixpath.dirname(target), posixpath.splitext(target)[1]
-    pool = sorted(
-        f.path
-        for f in r.spec.files
-        if posixpath.dirname(f.path) == folder
-        and posixpath.splitext(f.path)[1] == ext
-        and (renamed(f) or f.path == target)
-    )
+    if named:
+        if target not in named:
+            return None  # another file's name matches; nothing shown points past it
+        pool = [n for n in named if c.peekable(n)]
+        first = PEEK_MATCHES
+    else:
+        pool = sorted(
+            f.path
+            for f in c.r.spec.files
+            if posixpath.dirname(f.path) == folder
+            and posixpath.splitext(f.path)[1] == ext
+            and (renamed(f) or f.path == target)
+            and c.peekable(f.path)
+        )
+        first = (
+            _fill(PEEK_SEARCH, ext=ext.lstrip("."), folder=_folder(folder))
+            if ext
+            else _fill(PEEK_SEARCH_ANY, folder=_folder(folder))
+        )
     order = pool[: pool.index(target) + 1]
     if len(order) > READ_BUDGET:
         return None
-    kind = ext.lstrip(".") or "unnamed"
 
     def why(i: int, _f: str) -> str:
-        if i == 0:
-            return _fill(PEEK_SEARCH, ext=kind, folder=_folder(folder))
-        return _fill(PEEK_SEARCH_NEXT, name=_name(order[i - 1]))
+        return first if i == 0 else _fill(PEEK_SEARCH_NEXT, name=_name(order[i - 1]))
 
     found = _fill(FOUND, name=_name(target))
     return staged(_peeks(order, why), lambda _: [Answer(f"{target}\n", found)])
@@ -235,23 +294,40 @@ def _find(r: TaskRecord) -> Policy | None:
 L_PEEKS = 3  # files whose type the name hides, peeked to back up the folder's types
 
 
-def _explain(r: TaskRecord) -> Policy | None:
-    if r.key.ambiguous:
+def _explain(c: _Ctx) -> Policy | None:
+    if c.r.key.ambiguous:
         return None
-    p = r.key.typed_payload()
+    p = c.r.key.typed_payload()
     assert isinstance(p, FieldsPayload)
-    folder = mentioned(r.spec, r.task.instruction, dirs=True)
+    folder = mentioned(c.r.spec, c.r.task.instruction, dirs=True)
+    inside = files_in(c.r.spec, folder)
+    calls: list[ToolCall] = []
+    if p.event_type is not None:
+        # The event type must show: some file of that kind of event tied to it by name or
+        # date, or else by a peek.
+        of_type = [
+            f.path
+            for f in inside
+            if f.hidden.event_id in c.events and c.event_of(f.path).type == p.event_type
+        ]
+        kinds = {f: c.link(f) for f in of_type}
+        if not any(k in ("path", "date") for k in kinds.values()):
+            tie = sorted(f for f, k in kinds.items() if k == "content")
+            if not tie:
+                return None
+            calls.append(ToolCall("peek", [tie[0]], _fill(PEEK_EVENT, name=_name(tie[0]))))
     main = set(p.doc_types)
     hidden = sorted(
         f.path
-        for f in files_in(r.spec, folder)
+        for f in inside
         if f.hidden.doc_type in main
         and guess_type(f.path) != f.hidden.doc_type
-        and f.content is not None
+        and c.peekable(f.path)
+        and f.path not in {x.args[0] for x in calls}
     )[:L_PEEKS]
-    calls = _peeks(hidden, lambda _i, f: _fill(PEEK_WHAT, name=_name(f)))
+    calls += _peeks(hidden, lambda _i, f: _fill(PEEK_WHAT, name=_name(f)))
     why = _fill(FOLDER_IS, folder=_folder(folder))
-    return staged(calls, lambda _: [Answer(oracle_answer(r.key), why)])
+    return staged(calls, lambda _: [Answer(oracle_answer(c.r.key), why)])
 
 
 # -------------------------------------------------------------------- M --
@@ -261,23 +337,21 @@ def _month(ev: Event) -> str:
     return date(ev.start.year, ev.start.month, 1).strftime("%Y-%m")
 
 
-def _organize(r: TaskRecord) -> Policy | None:
+def _organize(c: _Ctx) -> Policy | None:
+    r, by_path = c.r, c.by_path
     payload = r.key.typed_payload()
     assert isinstance(payload, GroupingPayload)
-    by_path = {f.path: f for f in r.spec.files}
-    events = {ev.id: ev for ev in r.spec.events}
     bundle_of = {p: b for b in payload.bundles for p in b}
-
-    def event_of(f: FileSpec) -> Event:
-        return events[f.hidden.event_id or ""]
-
-    kinds = {p: link(r.spec, by_path[p], event_of(by_path[p])) for g in payload.groups for p in g}
+    kinds = {p: c.link(p) for g in payload.groups for p in g}
     shown = {p for p, k in kinds.items() if k in ("path", "date")}
     to_tie = sorted(p for p, k in kinds.items() if k == "content")[:READ_BUDGET]
     retitle = sorted(
         p
         for p in shown
-        if renamed(by_path[p]) and title(by_path[p]) is not None and p not in bundle_of
+        if renamed(by_path[p])
+        and title(by_path[p]) is not None
+        and p not in bundle_of
+        and c.peekable(p)
     )[: READ_BUDGET - len(to_tie)]
     calls = [
         *_peeks(to_tie, lambda _i, p: _fill(PEEK_EVENT, name=_name(p))),
@@ -332,7 +406,7 @@ def _organize(r: TaskRecord) -> Policy | None:
     return staged(calls, plan)
 
 
-POLICIES: dict[str, Callable[[TaskRecord], Policy | None]] = {
+POLICIES: dict[str, Callable[[_Ctx], Policy | None]] = {
     "G": _classify,
     "H": _link,
     "I": _version,
@@ -343,7 +417,8 @@ POLICIES: dict[str, Callable[[TaskRecord], Policy | None]] = {
 }
 
 
-def grounded_policy(r: TaskRecord) -> Policy | None:
+def grounded_policy(r: TaskRecord, resolver: Resolver, *, image: bool = False) -> Policy | None:
     """The evidence-backed policy for a tool-episode task, or None if the key can't be
-    reached with evidence."""
-    return POLICIES[r.task.family](r)
+    reached with evidence. `resolver` and `image` must be the episode's, so the policy
+    knows what each peek will show (a real photo's caption, or only a thumbnail)."""
+    return POLICIES[r.task.family](_Ctx(r, resolver, image and r.task.family != "M"))

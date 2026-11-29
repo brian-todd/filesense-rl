@@ -50,16 +50,16 @@ def test_staged_plans_after_its_first_calls() -> None:
 
 @pytest.fixture(scope="module")
 def episodes(sandbox_image: str, tmp_path_factory: pytest.TempPathFactory):
+    resolver = Content(Path(tmp_path_factory.mktemp("content")))  # synthetic text only
     records: list[TaskRecord] = []
     for fam in EPISODES:
         i = 0
         while sum(r.task.family == fam for r in records) < PER_FAMILY:
             r = build_task(5150, i, fam, "life-small")
             i += 1
-            if grounded_policy(r) is not None:
+            if grounded_policy(r, resolver) is not None:
                 records.append(r)
-    recorders = [Recorder(p) for r in records if (p := grounded_policy(r)) is not None]
-    resolver = Content(Path(tmp_path_factory.mktemp("content")))  # synthetic text only
+    recorders = [Recorder(p) for r in records if (p := grounded_policy(r, resolver)) is not None]
     items = [(r.spec, r.task, r.key, rec) for r, rec in zip(records, recorders, strict=True)]
     eps = run_agents(items, resolver=resolver, image=sandbox_image)
     return list(zip(records, recorders, eps, strict=True))
@@ -120,3 +120,88 @@ def test_answers_claim_only_shown_files(episodes) -> None:
                 from filesense_rl.solvers.heuristic import PERSONAL, guess_type
 
                 assert guess_type(p) in PERSONAL or p in peeked, (r.task.id, p)
+
+
+def _tasks(family: str, n: int = 150):
+    return [build_task(6262, i, family, "life-small") for i in range(n)]
+
+
+def test_find_answers_from_a_name_only_when_one_name_matches(tmp_path: Path) -> None:
+    from filesense_rl.solvers.grounded import NAME_MATCHES, PEEK_MATCHES
+    from filesense_rl.tasks.evidence import words
+
+    resolver = Content(tmp_path)
+    seen = set()
+    for r in _tasks("K"):
+        policy = grounded_policy(r, resolver)
+        if policy is None:
+            continue
+        first = policy([])
+        ask = words(r.task.instruction.split('"', 2)[1])
+        named = [f.path for f in r.spec.files if f" {ask} " in f" {words(f.path)} "]
+        if isinstance(first, Answer):
+            assert (first.why or "").endswith(NAME_MATCHES.removeprefix("{name}"))
+            assert len(named) == 1, (r.task.id, named)
+            seen.add("name")
+        elif first.why == PEEK_MATCHES:
+            assert len(named) > 1
+            seen.add("several")
+        else:
+            assert not named, (r.task.id, named)  # "no file name matches" must be true
+            assert "unnamed" not in (first.why or "")
+            seen.add("search")
+    assert {"name", "search"} <= seen
+
+
+def test_explain_states_an_event_type_only_when_shown(tmp_path: Path) -> None:
+    from filesense_rl.schema import FieldsPayload
+    from filesense_rl.solvers.heuristic import files_in, mentioned
+
+    resolver = Content(tmp_path)
+    for r in _tasks("L"):
+        policy = grounded_policy(r, resolver)
+        p = r.key.typed_payload()
+        assert isinstance(p, FieldsPayload)
+        if policy is None or p.event_type is None:
+            continue
+        peeks: list[str] = []
+        action = policy([])
+        while isinstance(action, ToolCall):
+            peeks.append(action.args[0])
+            step = StepResult(index=0, tool="peek", argv=action.args, stdout="", stderr="",
+                              exit_code=0, peeked=True)  # fmt: skip
+            action = policy([step] * len(peeks))
+        events = {ev.id: ev for ev in r.spec.events}
+        folder = mentioned(r.spec, r.task.instruction, dirs=True)
+        ties = [
+            link(r.spec, f, events[f.hidden.event_id])
+            for f in files_in(r.spec, folder)
+            if f.hidden.event_id in events and events[f.hidden.event_id].type == p.event_type
+        ]
+        by_name_or_date = any(k in ("path", "date") for k in ties)
+        assert by_name_or_date or ("content" in ties and peeks), r.task.id
+
+
+def test_image_mode_ties_nothing_by_photo_text(tmp_path: Path) -> None:
+    """With thumbnails, a photo's date and caption don't show, so H never peeks a photo to
+    tie it: every file it peeks shows some text."""
+    from filesense_rl.content.resolve import peek_shows
+
+    from .photos import fake_fetch
+
+    resolver = Content(fake_fetch(tmp_path / "photos"))
+    peeked = 0
+    for r in _tasks("H"):
+        policy = grounded_policy(r, resolver, image=True)
+        if policy is None:
+            continue
+        by_path = {f.path: f for f in r.spec.files}
+        steps: list[StepResult] = []
+        action = policy(steps)
+        while isinstance(action, ToolCall):
+            assert peek_shows(resolver, r.spec, by_path[action.args[0]], True), r.task.id
+            peeked += 1
+            steps.append(StepResult(index=len(steps), tool="peek", argv=action.args,
+                                    stdout="", stderr="", exit_code=0, peeked=True))  # fmt: skip
+            action = policy(steps)
+    assert peeked > 0
