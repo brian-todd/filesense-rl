@@ -27,7 +27,14 @@ from filesense_rl.env.agent import Answer, Policy, ToolCall
 from filesense_rl.fs.snapshot import state_from_spec
 from filesense_rl.rewards.grouping import clusters
 from filesense_rl.rewards.verify import Outcome, initial_ids
-from filesense_rl.schema import DirState, GroupingPayload, StepResult, TreeSpec, TreeState
+from filesense_rl.schema import (
+    DirState,
+    FileState,
+    GroupingPayload,
+    StepResult,
+    TreeSpec,
+    TreeState,
+)
 from filesense_rl.schema.paths import ancestors
 from filesense_rl.tasks.build import TaskRecord
 from filesense_rl.tasks.evidence import contains, describe, event_words, renamed, title
@@ -222,7 +229,7 @@ def plan_calls(plan: Plan) -> list[ToolCall]:
     calls += [ToolCall("mv", ["-n", "--", src, dst]) for src, dst in renamed]
     gone = sorted(p for p, d in plan.items() if d is None)
     if gone:
-        calls.append(ToolCall("rm", gone))
+        calls.append(ToolCall("rm", ["--", *gone]))
     return calls
 
 
@@ -237,21 +244,22 @@ def plan_policy(plan: Plan) -> Policy:
 
 
 def simulate(spec: TreeSpec, plan: Plan) -> Outcome:
-    """The outcome the plan's calls would leave (files keep identity and metadata)."""
+    """The outcome the plan's calls would leave (files keep identity and metadata). Every
+    destination is computed from the original state, so chained moves (a -> b, b -> c)
+    work; two files sent to one path is an error."""
     st = state_from_spec(spec)
-    ids = initial_ids(spec)
-    files = {}
+    start = initial_ids(spec)
+    files: dict[str, FileState] = {}
+    ids: dict[str, str] = {}
     for f in st.files:
-        if f.path not in plan:
-            files[f.path] = f
-            continue
-        dst = plan[f.path]
+        dst = plan.get(f.path, f.path)
         if dst is None:
-            ids.pop(f.path, None)
             continue
-        files[dst] = f.model_copy(update={"path": dst})
-        if f.path in ids:
-            ids[dst] = ids.pop(f.path)
+        if dst in files:
+            raise ValueError(f"plan sends two files to {dst!r}")
+        files[dst] = f if dst == f.path else f.model_copy(update={"path": dst})
+        if f.path in start:
+            ids[dst] = start[f.path]
     dirs = {d.path for d in st.dirs}
     for p in files:
         dirs |= set(ancestors(p))

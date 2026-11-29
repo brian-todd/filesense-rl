@@ -12,9 +12,9 @@ from filesense_rl.env.agent import Answer, run_agent
 from filesense_rl.env.episode import run_many
 from filesense_rl.render.response import script_response
 from filesense_rl.rewards.verify import score
-from filesense_rl.schema import check_key
+from filesense_rl.schema import EnvConfig, check_key
 from filesense_rl.solvers.oracle import oracle_answer, oracle_response
-from filesense_rl.solvers.organize import PLANS, plan_policy, simulate
+from filesense_rl.solvers.organize import PLANS, plan_calls, plan_policy, simulate
 from filesense_rl.tasks.build import (
     CONTENT,
     EPISODES,
@@ -71,6 +71,7 @@ def test_content_oracle_and_noop(family: str) -> None:
 
 def test_organize_oracle_beats_the_floors() -> None:
     for r in records("M", 25):  # simulated: plans apply in Python
+        assert len(plan_calls(PLANS["oracle"](r))) < EnvConfig().max_steps, r.task.id
         got = {n: score(r.spec, r.key, simulate(r.spec, plan(r))) for n, plan in PLANS.items()}
         assert got["oracle"].hard_fail is None, (r.task.id, got["oracle"])
         assert got["oracle"].reward > 0.75, (r.task.id, got["oracle"])
@@ -90,6 +91,19 @@ def test_organize_plans_in_the_sandbox_match_the_simulation(sandbox_image: str) 
             assert ep.score.hard_fail is None, (name, ep.score)
             assert ep.score.task_score == pytest.approx(sim.task_score), name
             assert ep.score.details["churn"] == sim.details["churn"], name
+
+
+def test_simulate_handles_chained_moves_and_rm_takes_no_options() -> None:
+    r = records("M", 1)[0]
+    movable_ = [f.path for f in r.spec.files if f.path not in set(r.key.payload["fixed"])
+                and not f.hidden.protected and not f.is_symlink][:3]  # fmt: skip
+    a, b, c = movable_
+    out = simulate(r.spec, {a: b, b: c, c: a})  # a rotation: every file keeps its identity
+    assert score(r.spec, r.key, out).hard_fail is None
+    with pytest.raises(ValueError, match="two files"):
+        simulate(r.spec, {a: c})
+    rm = plan_calls({a: None})[-1]
+    assert (rm.tool, rm.args) == ("rm", ["--", a])
 
 
 @pytest.mark.parametrize("family", METADATA)

@@ -41,7 +41,14 @@ from filesense_rl.schema import (
     spec_hash,
 )
 from filesense_rl.solvers.baselines import SOLVERS, score_records
-from filesense_rl.solvers.organize import PLANS, Plan, movable, plan_policy, simulate
+from filesense_rl.solvers.organize import (
+    PLANS,
+    Plan,
+    movable,
+    plan_calls,
+    plan_policy,
+    simulate,
+)
 from filesense_rl.stats import shape as shapes
 from filesense_rl.tasks.build import CONTENT, METADATA, ORGANIZE, TaskRecord, generate
 from filesense_rl.tasks.evidence import READ_BUDGET, link
@@ -388,6 +395,9 @@ def test_organize_oracle_beats_flatten_random_and_the_hacks(
             f"{name:<20}{mean(name):>7.3f}{mean(name, 'pair_f1'):>9.3f}"
             f"{mean(name, 'findability'):>13.3f}{fails:>12}"
         )
+    calls = [len(plan_calls(PLANS["oracle"](r))) for r in organize_tasks]
+    print(f"oracle tool calls: median {sorted(calls)[len(calls) // 2]}, max {max(calls)}")
+    assert max(calls) < EnvConfig().max_steps  # room left for the final `done`
     oracle = got["oracle"]
     assert all(s.hard_fail is None for s in oracle)
     for floor in ("flatten", "random"):

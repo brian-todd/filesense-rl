@@ -17,7 +17,7 @@ from filesense_rl.rewards.verify import Score
 from filesense_rl.schema import DocType, FieldsPayload, ProbabilitiesPayload
 from filesense_rl.solvers.heuristic import heuristic_answer
 from filesense_rl.solvers.oracle import oracle_answer, oracle_response
-from filesense_rl.solvers.organize import PLANS, plan_policy
+from filesense_rl.solvers.organize import PLANS, plan_calls, plan_policy
 from filesense_rl.tasks.build import CONTENT, ORGANIZE, TaskRecord
 from filesense_rl.tasks.evidence import user_files
 
@@ -79,6 +79,16 @@ def applies(solver: str, family: str) -> bool:
     if family in ORGANIZE:
         return solver in PLANS
     return solver in SOLVERS
+
+
+def needs_sandbox(solver: str, r: TaskRecord) -> bool:
+    """Whether running `solver` on `r` starts a sandbox (answering at once, or a plan with
+    no moves, doesn't)."""
+    if r.task.family in CONTENT:
+        return False
+    if r.task.family in ORGANIZE:
+        return bool(plan_calls(PLANS[solver](r)))
+    return True
 
 
 def answers_at_once(text: str) -> Policy:

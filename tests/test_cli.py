@@ -173,3 +173,19 @@ def test_tasks_check_organize(
     assert rows[0][5] == "0"  # no hard fails
     assert main(["tasks", "check", str(out), "--solver", "heuristic"]) == 0
     assert "solver heuristic: 0 tasks" in capsys.readouterr().out  # no M version
+
+
+def test_tasks_check_organize_noop_needs_no_docker(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import filesense_rl.env.image as image
+
+    out = tmp_path / "organize"
+    gen = ["tasks", "gen", "--n", "2", "--families", "M", "--trees", "life-small"]
+    assert main([*gen, "--out", str(out)]) == 0
+    monkeypatch.setattr(image, "docker_available", lambda: False)
+    capsys.readouterr()
+    assert main(["tasks", "check", str(out), "--solver", "noop"]) == 0
+    assert "solver noop: 2 tasks" in capsys.readouterr().out
+    assert main(["tasks", "check", str(out), "--solver", "flatten"]) == 1
+    assert "Docker is not available" in capsys.readouterr().err

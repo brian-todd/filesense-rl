@@ -138,8 +138,7 @@ def _cmd_tasks_check(args: argparse.Namespace) -> int:
     from collections import defaultdict
 
     from filesense_rl.env.image import docker_available
-    from filesense_rl.solvers.baselines import applies, score_records
-    from filesense_rl.tasks.build import CONTENT
+    from filesense_rl.solvers.baselines import applies, needs_sandbox, score_records
     from filesense_rl.tasks.store import load_task_set
 
     records = load_task_set(args.dir)
@@ -147,7 +146,7 @@ def _cmd_tasks_check(args: argparse.Namespace) -> int:
         records = [r for r in records if r.reference is not None]
     records = [r for r in records if applies(args.solver, r.task.family)]
     records = records[: args.limit] if args.limit is not None else records
-    if any(r.task.family not in CONTENT for r in records) and not docker_available():
+    if any(needs_sandbox(args.solver, r) for r in records) and not docker_available():
         print("filesense tasks check: Docker is not available", file=sys.stderr)
         return 1
     scores = score_records(records, args.solver, workers=args.workers)
