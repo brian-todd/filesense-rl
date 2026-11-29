@@ -42,7 +42,7 @@ class StepResult(SpecModel):
     truncated: bool = False  # stdout or stderr hit output_limit_bytes
     refused: str | None = None  # why the env refused to run it (step limit, flag, read_mode)
     peeked: bool = False  # a peek that returned content (counts against read_budget)
-    image: str | None = None  # a peek's thumbnail: SHA-256 of the PNG in the content cache
+    image: str | None = None  # a peek's thumbnail: SHA-256 of the PNG/JPEG in the ThumbStore
     duration_s: float = 0.0
 
     @property

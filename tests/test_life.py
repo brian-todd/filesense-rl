@@ -29,12 +29,12 @@ def full() -> list[TreeSpec]:
 def test_pinned_output() -> None:
     # Bump GENERATOR_VERSION and update these whenever generator output changes on purpose.
     # Faker upgrades can change names too; uv.lock pins it.
-    assert GENERATOR_VERSION == "life-3"
+    assert GENERATOR_VERSION == "life-4"
     assert spec_hash(life_tree(0, SMALL)) == (
-        "6f7661574cd8363b955f6b960b5e5b1779e19738fba118a82b67d7c1ff2309f6"
+        "d87212456f11b69a967cd60f39e9bc3951bdbb2b371e8846526ca449a17322bc"
     )
     assert spec_hash(life_tree(0, FULL)) == (
-        "2f2a4cfbae918c4b9253680d5b4f3b46b3f1af36b3a74732e15f7510b7a51216"
+        "9c14b71aa35e1e090d1488f25699087ff08eb95747ce71ce092246374d6baf2f"
     )
 
 

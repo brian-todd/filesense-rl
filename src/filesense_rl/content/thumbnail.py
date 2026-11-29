@@ -47,24 +47,36 @@ def page_png(text: str) -> bytes:
     return out.getvalue()
 
 
+def _suffix(data: bytes) -> str:
+    if data.startswith(b"\x89PNG"):
+        return ".png"
+    if data.startswith(b"\xff\xd8"):
+        return ".jpg"
+    raise ValueError("thumbnails must be PNG or JPEG")
+
+
 class ThumbStore:
-    """PNG thumbnails on disk, named by their SHA-256, written only when first peeked."""
+    """Thumbnails (PNG pages, JPEG photos) on disk, named by their SHA-256 and written only
+    when first peeked."""
 
     def __init__(self, root: Path = DEFAULT_CACHE) -> None:
         self.root = Path(root) / "thumbs"
 
-    def path(self, sha: str) -> Path:
-        return self.root / sha[:2] / f"{sha}.png"
+    def path(self, sha: str, suffix: str = ".png") -> Path:
+        return self.root / sha[:2] / f"{sha}{suffix}"
 
-    def put(self, png: bytes) -> str:
-        sha = hashlib.sha256(png).hexdigest()
-        dest = self.path(sha)
+    def put(self, data: bytes) -> str:
+        sha = hashlib.sha256(data).hexdigest()
+        dest = self.path(sha, _suffix(data))
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
             tmp = dest.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_bytes(png)
+            tmp.write_bytes(data)
             tmp.replace(dest)  # atomic, so parallel rollouts never see half a file
         return sha
 
     def get(self, sha: str) -> bytes:
-        return self.path(sha).read_bytes()
+        for suffix in (".png", ".jpg"):
+            if (p := self.path(sha, suffix)).exists():
+                return p.read_bytes()
+        raise FileNotFoundError(f"no thumbnail {sha}")

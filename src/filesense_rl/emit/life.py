@@ -38,7 +38,7 @@ from filesense_rl.world.names import RECIPES, NameBank, clean
 from filesense_rl.world.persona import Owner, make_persona, sample_now
 from filesense_rl.world.timeline import make_timeline
 
-GENERATOR_VERSION = "life-3"
+GENERATOR_VERSION = "life-4"
 
 PRESETS: dict[str, GenConfig] = {
     "small": GenConfig(tree=TreeConfig(target_files=(30, 150), max_depth=6)),
@@ -69,6 +69,16 @@ PHONES = ("iphone", "pixel", "samsung")
 PHONE_MODELS = {"iphone": "Apple iPhone 13", "pixel": "Google Pixel 7", "samsung": "Samsung S22"}
 CAMERAS = (("DSC_", "NEF"), ("_DSC", "ARW"), ("IMG_", "CR3"))
 CAMERA_MODELS = {"NEF": "Nikon Z 6II", "ARW": "Sony ILCE-7M3", "CR3": "Canon EOS R6"}
+# Photo scenes (content/adapters/open_images.py) for a photographer's client shoots.
+SHOOT_SCENES = {
+    "wedding": "wedding",
+    "engagement": "wedding",
+    "family portraits": "group",
+    "maternity": "group",
+    "headshots": "group",
+    "event": "party",
+    "real estate": "room",
+}
 CODE_EXT = {"python": "py", "javascript": "js", "go": "go", "rust": "rs"}
 MANIFEST = {
     "python": "pyproject.toml",
@@ -210,6 +220,21 @@ class LifeBuilder(TreeBuilder):
             return f"PXL_{when:%Y%m%d_%H%M%S}{self.rng.randint(0, 999):03d}.jpg"
         return f"{when:%Y%m%d_%H%M%S}.jpg"
 
+    def scene(self, ev: Event) -> str | None:
+        """What a phone photo taken during `ev` shows, for picking a real photo."""
+        a, choice = ev.attrs, self.rng.choice
+        if ev.type == "trip":
+            if a["purpose"] == "wedding":
+                return "wedding"
+            return choice(("city", "city", "beach", "food", "mountain", "group"))
+        if ev.type == "celebration":
+            return "wedding" if a["occasion"] == "wedding" else choice(("party", "party", "group"))
+        if ev.type == "move":
+            return "room"
+        if ev.type == "hobby":
+            return {"cooking": "food", "hiking": "mountain"}.get(a["hobby"])
+        return None
+
     def photos(self, ev: Event, folder: str, k: int, lo: float = 0.0, hi: float = 1.0) -> int:
         """A burst of phone photos (and the odd video) taken during `ev`."""
         made = 0
@@ -221,8 +246,15 @@ class LifeBuilder(TreeBuilder):
                 name, dt = self.photo_name(t), DocType.PHOTO
                 ext = name.rpartition(".")[2]
             label = f"{dt.value} in {ev.type} {ev.id}"
+            scene = self.scene(ev) if dt == DocType.PHOTO else None
             ok = self.add(
-                f"{folder}/{name}", self.size(ext), t, dt, event_id=ev.id, description=label
+                f"{folder}/{name}",
+                self.size(ext),
+                t,
+                dt,
+                event_id=ev.id,
+                description=label,
+                facts={"scene": scene} if scene else None,
             )
             made += ok
         return made
@@ -337,6 +369,9 @@ class LifeBuilder(TreeBuilder):
         prefix, raw = self.camera
         t = self.during(ev, 0.0, 0.02)
         exports = 0
+        scene = SHOOT_SCENES.get(service)
+        shot_facts = {"camera": CAMERA_MODELS[raw], "client": client}
+        shot_facts |= {"scene": scene} if scene else {}
         while made < k:
             self.shot += self.rng.randint(1, 4)
             stem = f"{prefix}{self.shot % 10_000:04d}"
@@ -352,7 +387,7 @@ class LifeBuilder(TreeBuilder):
                 event_id=ev.id,
                 bundle_id=bundle,
                 description=label,
-                facts={"camera": CAMERA_MODELS[raw], "client": client},
+                facts=shot_facts,
             )
             made += ok
             if ok and made < k:
@@ -377,7 +412,7 @@ class LifeBuilder(TreeBuilder):
                     DocType.PHOTO,
                     event_id=ev.id,
                     description=label,
-                    facts={"camera": CAMERA_MODELS[raw], "client": client},
+                    facts=shot_facts,
                 )
         return made
 

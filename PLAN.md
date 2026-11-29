@@ -176,7 +176,7 @@ class StepResult(SpecModel):
     truncated: bool = False
     refused: str | None = None       # step limit, forbidden flag, read_mode, budget
     peeked: bool = False             # a peek that returned content
-    image: str | None = None         # thumbnail: SHA-256 of the PNG in the content cache
+    image: str | None = None         # thumbnail: SHA-256 of the PNG/JPEG in the content cache
     duration_s: float = 0.0
 
 class Task(SpecModel):

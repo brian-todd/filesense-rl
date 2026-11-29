@@ -1,24 +1,28 @@
 """Resolving a file's content pointer into what `peek` shows.
 
-Resolution is lazy: nothing is rendered, drawn, or fetched until a file is peeked.
-Real sources (Phase 5b) plug in here by `ContentPointer.source`; until then only
-`synthetic` resolves, and other sources have no preview.
+Resolution is lazy: nothing is rendered, drawn, or read from the cache until a file is
+peeked. `synthetic` pointers render from the spec (content/synthetic.py) and documents are
+drawn as pages. `open_images` photos show the fetched photo's caption and thumbnail; if
+the photos haven't been fetched, they fall back to synthetic text. Other sources have no
+preview yet.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
+from filesense_rl.content.adapters import open_images
 from filesense_rl.content.synthetic import render_text
-from filesense_rl.content.thumbnail import page_png
+from filesense_rl.content.thumbnail import DEFAULT_CACHE, page_png
 from filesense_rl.schema import FileSpec, TreeSpec
 
 
 @dataclass(frozen=True)
 class Preview:
     text: str
-    image: bytes | None = None  # a PNG thumbnail, when asked for and the source can draw one
+    image: bytes | None = None  # PNG or JPEG, when asked for and the source can draw one
 
 
 # (tree, file, want an image?) -> what peek shows, or None for "no preview available".
@@ -29,12 +33,27 @@ def no_content(_spec: TreeSpec, _f: FileSpec, _image: bool) -> Preview | None:
     return None
 
 
-def resolve(spec: TreeSpec, f: FileSpec, image: bool) -> Preview | None:
-    p = f.content
-    if p is None or p.source != "synthetic":
-        return None
-    text = render_text(spec, f)
-    if text is None:
-        return None
-    png = page_png(text) if image and p.render in ("image", "both") else None
-    return Preview(text, png)
+class Content:
+    """The default resolver, reading fetched sources from `root` (the content cache)."""
+
+    def __init__(self, root: Path = DEFAULT_CACHE) -> None:
+        self.root = Path(root)
+
+    def __call__(self, spec: TreeSpec, f: FileSpec, image: bool) -> Preview | None:
+        p = f.content
+        if p is None:
+            return None
+        if p.source == "open_images":
+            pic = open_images.photo(self.root, p.key)
+            if pic is None:
+                text = render_text(spec, f)
+                return Preview(text) if text else None
+            text = render_text(spec, f, scene=pic.caption, dims=(pic.width, pic.height))
+            return Preview(text or "", pic.jpeg() if image else None)
+        if p.source != "synthetic":
+            return None
+        text = render_text(spec, f)
+        if text is None:
+            return None
+        png = page_png(text) if image and p.render in ("image", "both") else None
+        return Preview(text, png)

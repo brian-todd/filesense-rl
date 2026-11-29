@@ -46,6 +46,8 @@ class Ctx:
     rng: random.Random
     names: NameBank
     owner: str
+    scene: str | None = None  # a real photo's caption, replacing the synthetic scene
+    dims: tuple[int, int] | None = None  # a real photo's size
 
     @property
     def title(self) -> str:
@@ -424,8 +426,9 @@ def _taken(c: Ctx) -> str:
 
 def _photo(c: Ctx) -> list[str]:
     camera = c.facts.get("camera") or c.facts.get("phone") or "unknown camera"
-    w, h = c.rng.choice(((4032, 3024), (3024, 4032), (6000, 4000)))
-    return [f"Photo, {w} x {h}", f"Camera: {camera}", f"Taken: {_taken(c)}", f"Scene: {_scene(c)}"]
+    w, h = c.dims or c.rng.choice(((4032, 3024), (3024, 4032), (6000, 4000)))
+    taken, scene = _taken(c), c.scene or _scene(c)
+    return [f"Photo, {w} x {h}", f"Camera: {camera}", f"Taken: {taken}", f"Scene: {scene}"]
 
 
 def _screenshot(c: Ctx) -> list[str]:
@@ -581,10 +584,18 @@ def _fallback_owner(seed: int) -> str:
     return NameBank(f"{seed}:content-owner").person()
 
 
-def render_text(spec: TreeSpec, f: FileSpec) -> str | None:
-    """The text a peek shows for `f`, or None if it has no synthetic content."""
+def render_text(
+    spec: TreeSpec,
+    f: FileSpec,
+    *,
+    scene: str | None = None,
+    dims: tuple[int, int] | None = None,
+) -> str | None:
+    """The synthetic text a peek shows for `f` (whatever its source; real sources use it as
+    a fallback or a frame), or None if it has no content. A real photo passes its caption
+    as `scene` and its size as `dims`."""
     p = f.content
-    if p is None or p.source != "synthetic" or f.hidden.doc_type not in RENDER:
+    if p is None or f.hidden.doc_type not in RENDER:
         return None
     events = {e.id: e for e in spec.events}
     c = Ctx(
@@ -595,5 +606,7 @@ def render_text(spec: TreeSpec, f: FileSpec) -> str | None:
         rng=random.Random(f"content:{spec.seed}:{p.key}"),
         names=NameBank(f"{spec.seed}:content:{p.key}"),
         owner=p.facts.get("owner") or _fallback_owner(spec.seed),
+        scene=scene,
+        dims=dims,
     )
     return "\n".join(RENDER[f.hidden.doc_type](c)) + "\n"

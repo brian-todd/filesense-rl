@@ -4,7 +4,7 @@ import io
 
 from PIL import Image
 
-from filesense_rl.content.resolve import resolve
+from filesense_rl.content.resolve import Content
 from filesense_rl.content.thumbnail import PAGE, ThumbStore, page_png
 from filesense_rl.emit.life import PRESETS, life_tree
 from filesense_rl.schema import DocType
@@ -29,7 +29,8 @@ def test_store_writes_once_by_hash(tmp_path) -> None:
     assert [p.name for p in store.root.rglob("*")] == [sha[:2], f"{sha}.png"]
 
 
-def test_resolve_draws_only_when_asked_and_drawable() -> None:
+def test_resolve_draws_only_when_asked_and_drawable(tmp_path) -> None:
+    resolve = Content(tmp_path)  # no photos fetched: photos fall back to text
     spec = life_tree(3, PRESETS["small"])
     drawn = text_only = 0
     for f in spec.files:
@@ -52,7 +53,8 @@ def test_resolve_draws_only_when_asked_and_drawable() -> None:
     assert text_only > 0
 
 
-def test_unknown_sources_have_no_preview() -> None:
+def test_unknown_sources_have_no_preview(tmp_path) -> None:
+    resolve = Content(tmp_path)
     spec = life_tree(3, PRESETS["small"])
     f = next(f for f in spec.files if f.content is not None)
     assert f.content is not None

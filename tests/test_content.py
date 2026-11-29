@@ -6,8 +6,9 @@ import re
 
 import pytest
 
+from filesense_rl.content.adapters.open_images import SCENE_NAMES
 from filesense_rl.content.bind import NO_PREVIEW, TEXT_ONLY
-from filesense_rl.content.resolve import resolve
+from filesense_rl.content.resolve import Content
 from filesense_rl.content.synthetic import RENDER, render_text
 from filesense_rl.content.thumbnail import ThumbStore, page_png
 from filesense_rl.emit.life import PRESETS, life_tree
@@ -41,6 +42,11 @@ def test_pointers_follow_type_and_labels(trees: list[TreeSpec]) -> None:
             assert h.doc_type not in NO_PREVIEW
             assert f.symlink_to is None
             assert not h.protected
+            if f.content.source == "open_images":  # a photo the generator gave a scene
+                assert h.doc_type == DocType.PHOTO
+                assert f.content.key.split(":")[0] in SCENE_NAMES
+                assert f.content.render == "both"
+                continue
             assert f.content.source == "synthetic"
             assert f.content.render == ("text" if h.doc_type in TEXT_ONLY else "both")
 
@@ -177,9 +183,11 @@ def test_peek_shows_synthetic_content_in_the_sandbox(sandbox_image: str, tmp_pat
     cfg = EnvConfig(read_mode="full", peek_render="image")
     store = ThumbStore(tmp_path)
     with DockerSandbox(spec, cfg, image=sandbox_image) as sb:
-        env = ToolEnv(sb, resolver=resolve, thumbs=store)
-        docs = [f for f in spec.files if f.content and f.content.render == "both"][:3]
-        media = [f for f in spec.files if f.content and f.content.render == "text"][:2]
+        env = ToolEnv(sb, resolver=Content(tmp_path / "nothing-fetched"), thumbs=store)
+        docs = [f for f in spec.files if f.content and f.content.source == "synthetic"]
+        docs = [f for f in docs if f.content and f.content.render == "both"][:3]
+        media = [f for f in spec.files if f.content and f.content.render == "text"][:1]
+        media += [f for f in spec.files if f.content and f.content.source == "open_images"][:1]
         assert docs
         assert media
         for i, f in enumerate(docs + media):
