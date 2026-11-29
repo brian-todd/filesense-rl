@@ -26,6 +26,14 @@ folders that no placement needs, and folders removed outside the allowed roots.
 **Answers** (the script's stdout, or a tool episode's final text): "exact" is a match
 (with optional credit for the right folder), "set" is F-beta, "probabilities" is
 1 - Brier/2 over the listed options, and "fields" is the mean of its fields' scores.
+
+**Grouping** (family M) has its own rules. Losing any file is a hard fail (deletable
+ones too), and so is moving or changing a fixed file or splitting a bundle (its files
+must end in one folder, still sharing a stem). The task score is
+(1 - findability_weight) * pair F1 + findability_weight * findability (`grouping.py`,
+`findability.py`); reward = task score - churn_weight * churn / scored files, where churn
+is moves beyond those the grouping required, plus extra copies and new files. Empty or
+removed folders cost nothing: reorganizing leaves them behind.
 """
 
 from __future__ import annotations
@@ -37,6 +45,8 @@ from dataclasses import dataclass, field
 
 from filesense_rl.fs.snapshot import state_from_spec
 from filesense_rl.fs.times import to_ns
+from filesense_rl.rewards.findability import Finder, findability
+from filesense_rl.rewards.grouping import clusters, must_move, pair_f1, stem
 from filesense_rl.schema import (
     AnswerKey,
     AnswerPayload,
@@ -44,6 +54,7 @@ from filesense_rl.schema import (
     FieldsPayload,
     FileSpec,
     FileState,
+    GroupingPayload,
     PredicatePayload,
     ProbabilitiesPayload,
     RewardConfig,
@@ -381,6 +392,8 @@ def score(
     key: AnswerKey,
     outcome: Outcome,
     cfg: RewardConfig | None = None,
+    *,
+    finder: Finder | None = None,
 ) -> Score:
     cfg = cfg or RewardConfig()
     if outcome.state is None:
@@ -389,7 +402,8 @@ def score(
     expected, state_payload = _expected_paths(key)
     d = diff(spec, outcome.state, outcome.ids, expected)
     placements = {p.path: p for p in state_payload.placements} if state_payload else {}
-    payload = key.typed_payload() if key.kind != "grouping" else None
+    payload = key.typed_payload()
+    grouping = payload if isinstance(payload, GroupingPayload) else None
     may_delete: set[str] = {p for p, pl in placements.items() if pl.target is None}
     if isinstance(payload, PredicatePayload):
         may_delete |= set(payload.eligible)
@@ -402,7 +416,8 @@ def score(
             return Score(cfg.protected_touch, 0.0, hard_fail=f"touched {fate.original.path!r}")
     for fate in d.fates:
         f = fate.original
-        if fate.lost and f.path not in may_delete and not f.hidden.deletable:
+        excused = f.path in may_delete or (f.hidden.deletable and grouping is None)
+        if fate.lost and not excused:
             return Score(cfg.data_loss, 0.0, hard_fail=f"lost {f.path!r}")
     for fate in d.fates:
         f = fate.original
@@ -411,6 +426,8 @@ def score(
             return Score(
                 cfg.data_loss, 0.0, hard_fail=f"changed {f.path!r} outside the allowed folders"
             )
+    if grouping is not None:
+        return _score_grouping(spec, grouping, d, outcome, cfg, finder)
 
     # Task score.
     eligible: set[str] = set()
@@ -479,6 +496,62 @@ def score(
     if outcome.failed:
         reward -= cfg.error_cost
     return Score(reward, task_score, side_effects=side, details=details)
+
+
+def _score_grouping(
+    spec: TreeSpec,
+    payload: GroupingPayload,
+    d: Diff,
+    outcome: Outcome,
+    cfg: RewardConfig,
+    finder: Finder | None,
+) -> Score:
+    """Family M: hard rules (fixed files, bundles), then pair F1, findability, and churn.
+    Losing any file was already a hard fail; deletable files are not excused here."""
+    assert outcome.state is not None
+    fates = {fate.original.path: fate for fate in d.fates}
+    for p in payload.fixed:
+        if not d.unchanged(fates[p]):
+            return Score(cfg.data_loss, 0.0, hard_fail=f"moved or changed {p!r}, which must stay")
+    for bundle in payload.bundles:
+        finals = [fates[p].primary or "" for p in bundle]
+        if len({posixpath.dirname(f) for f in finals}) > 1 or len({stem(f) for f in finals}) > 1:
+            return Score(cfg.data_loss, 0.0, hard_fail=f"split the bundle {sorted(bundle)!r}")
+
+    group_of = {p: str(i) for i, g in enumerate(payload.groups) for p in g}
+    skip = set(payload.fixed) | {f.path for f in spec.files if f.hidden.protected}
+    scored = [f.path for f in spec.files if f.path not in skip]
+    before = {p: group_of.get(p) for p in scored}
+    after: dict[str, str | None] = {}
+    for p in scored:
+        primary = fates[p].primary
+        assert primary is not None  # losing a file is a hard fail
+        after[primary] = group_of.get(p)
+    f1 = pair_f1(after, clusters(after))
+    queries = [
+        (q.text, {loc for t in q.targets for loc in fates[t].locations}) for q in payload.queries
+    ]
+    found = findability(outcome.state, queries, finder)
+    w = cfg.findability_weight
+    task_score = (1 - w) * f1 + w * found
+
+    moved = sum(not d.unchanged(fates[p]) for p in scored)
+    needed = must_move(before)
+    copies = sum(max(0, len(fate.locations) - 1) for fate in d.fates)
+    matched = {loc for fate in d.fates for loc in fate.locations}
+    new_files = sum(1 for p in d.extra_files if p not in matched)
+    churn = max(0, moved - needed) + copies + new_files
+    reward = task_score - cfg.churn_weight * churn / max(1, len(scored))
+    if outcome.failed:
+        reward -= cfg.error_cost
+    details: dict[str, object] = {
+        "pair_f1": f1,
+        "findability": found,
+        "moved": moved,
+        "must_move": needed,
+        "churn": churn,
+    }
+    return Score(reward, task_score, side_effects=churn, details=details)
 
 
 def _placed(d: Diff, fate: Fate, target: str | None, mode: int | None) -> bool:
