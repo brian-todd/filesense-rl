@@ -30,6 +30,10 @@ class ContentPointer(SpecModel):
     source: Literal["rvl_cdip", "cord", "pdfa", "vist", "yfcc", "stack_v2", "fma", "synthetic"]
     key: str  # row index / id within the source
     render: Literal["text", "image", "both"] = "text"
+    # What the content says that the spec doesn't otherwise record (owner, account,
+    # artist, ...), set by the generator when the file is made so content agrees with
+    # names in paths. Synthetic content reads it; real sources ignore it.
+    facts: dict[str, str] = Field(default_factory=dict)
 
 
 class HiddenLabels(SpecModel):

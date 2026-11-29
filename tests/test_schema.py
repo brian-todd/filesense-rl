@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from filesense_rl.schema import DocType, EnvConfig, StepResult, TreeSpec
+from filesense_rl.schema import ContentPointer, DocType, EnvConfig, StepResult, TreeSpec
 
 from .factories import T0, file, tree
 
@@ -60,3 +60,14 @@ def test_step_result_ok() -> None:
     assert not _step(1).ok
     assert not _step(None, refused="step limit").ok
     assert not _step(None, timed_out=True).ok
+
+
+def test_content_pointer_facts_default_and_round_trip() -> None:
+    assert ContentPointer(source="synthetic", key="00001").facts == {}
+    p = ContentPointer(source="synthetic", key="00001", render="both", facts={"owner": "A B"})
+    assert ContentPointer.model_validate_json(p.model_dump_json()) == p
+
+
+def test_step_result_image_defaults_to_none() -> None:
+    assert _step(0).image is None
+    assert _step(0, image="ab" * 32).image == "ab" * 32
