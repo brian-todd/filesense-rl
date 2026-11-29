@@ -36,9 +36,9 @@ SCENES: tuple[tuple[str, str], ...] = (
     ("wedding", r"\b(wedding|bride|groom)\b"),
     ("party", r"\b(birthday|cake|candles|balloons?|party|celebrat\w*)\b"),
     ("beach", r"\b(beach|ocean|seashore|sand)\b"),
-    ("mountain", r"\b(mountains?|trail|hiking|hikers?)\b"),
+    ("mountain", r"\b(mountains?|hiking|hikers?|(hiking|mountain|dirt|forest) trail)\b"),
     ("room", r"\b(living room|kitchen|bedroom|sofa|couch)\b"),
-    ("food", r"\b(plate of|dish|food|bowl of|meal)\b"),
+    ("food", r"\b(plate of|dish|bowl of|meal)\b|\bfood\b(?! truck)"),
     ("city", r"\b(street|skyline|city|downtown)\b"),
     ("group", r"\b(group of people|friends)\b"),
 )
@@ -99,7 +99,8 @@ def fetch(
     base = _dir(root)
     thumbs = base / "thumbs"
     tmp = base / "download"
-    thumbs.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(thumbs, ignore_errors=True)  # a re-fetch starts clean
+    thumbs.mkdir(parents=True)
     kept: dict[str, list[dict]] = {name: [] for name in SCENE_NAMES}
     for filename in files:
         tmp.mkdir(exist_ok=True)
@@ -138,6 +139,7 @@ def fetch(
         "revision": REVISION,
         "files": list(files),
         "cap": cap,
+        "scenes": dict(SCENES),
         "photos": {k: sorted(v, key=lambda p: p["id"]) for k, v in kept.items()},
     }
     out = base / "index.json"

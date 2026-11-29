@@ -70,6 +70,9 @@ def test_scenes_and_openings() -> None:
     assert scene_of(CAPTIONS[0]) == "wedding"
     assert scene_of(CAPTIONS[1]) == "party"
     assert scene_of(CAPTIONS[4]) is None
+    assert scene_of("A green light trail swirls by a staircase.") is None
+    assert scene_of("A food truck is parked on a street.") == "city"
+    assert scene_of("A dirt trail winds up a hill.") == "mountain"
     assert opening("One. Two. Three.") == "One. Two."
     assert len(opening("word " * 200)) == 300
 
