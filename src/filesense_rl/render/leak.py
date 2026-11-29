@@ -9,7 +9,8 @@ results so far (an image peek counts as showing its file's text rendering, which
 thumbnail draws).
 
 - **hidden:** a hidden fact appears in the turn but not in its context: an event's id or
-  attribute value (place, employer, client ...), or a file's label description.
+  attribute value (place, employer, client ...), or a file's label description. A fact
+  made only of `vocab` words is skipped: the templates say those anyway.
 - **internal:** label field names and words for the key ("doc_type", "answer key",
   "ground truth"), which no context explains.
 - **unseen:** a content word (`findability.terms`, so plurals and case don't matter) that
@@ -78,7 +79,9 @@ def leaks(
     image part shows; `vocab` is raw template text (its terms are allowed)."""
     shown = shown or {}
     allowed = set().union(*(terms(v) for v in vocab)) if vocab else set()
-    facts = hidden_facts(spec)
+    # A fact made only of template words ("event", say, as an event's purpose) can't be
+    # told apart from the template saying it.
+    facts = [f for f in hidden_facts(spec) if not (allowed and terms(f) and terms(f) <= allowed)]
     one_shot = not example.tools
     seen: list[str] = []
     out: list[Leak] = []

@@ -159,3 +159,15 @@ def test_one_shot_checks_hidden_facts_only(case: tuple[TaskRecord, str]) -> None
         score=1,
     )
     assert "hidden" in kinds(leaks(leaky, r.spec))
+
+
+def test_fact_in_template_words_is_not_a_leak(case: tuple[TaskRecord, str]) -> None:
+    """An event whose purpose is just "event" doesn't make the template's "an event" leak."""
+    r, _fact = case
+    ev = r.spec.events[0]
+    spec = r.spec.model_copy(
+        update={"events": [ev.model_copy(update={"attrs": {**ev.attrs, "purpose": "event"}})]}
+    )
+    why = "It has no clear tie to an event in its name or date; I'll peek at it."
+    assert leaks(example(r, [Answer("done", why)], []), spec, VOCAB) == []
+    assert "hidden" in kinds(leaks(example(r, [Answer("done", why)], []), spec))
