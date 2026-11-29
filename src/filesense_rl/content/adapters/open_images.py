@@ -36,9 +36,9 @@ SCENES: tuple[tuple[str, str], ...] = (
     ("wedding", r"\b(wedding|bride|groom)\b"),
     ("party", r"\b(birthday|cake|candles|balloons?|party|celebrat\w*)\b"),
     ("beach", r"\b(beach|ocean|seashore|sand)\b"),
-    ("mountain", r"\b(mountains?|hiking|hikers?|(hiking|mountain|dirt|forest) trail)\b"),
+    ("mountain", r"\b(mountains?(?! bike)|hiking|hikers?|(hiking|mountain|dirt|forest) trail)\b"),
     ("room", r"\b(living room|kitchen|bedroom|sofa|couch)\b"),
-    ("food", r"\b(plate of|dish|bowl of|meal)\b|\bfood\b(?! truck)"),
+    ("food", r"\b(plate of|bowl of|meal)\b|(?<!(cat|dog) )\bfood\b(?! truck)"),
     ("city", r"\b(street|skyline|city|downtown)\b"),
     ("group", r"\b(group of people|friends)\b"),
 )
