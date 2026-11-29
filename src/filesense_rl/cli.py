@@ -137,31 +137,45 @@ def _cmd_tasks_gen(args: argparse.Namespace) -> int:
 def _cmd_tasks_check(args: argparse.Namespace) -> int:
     from collections import defaultdict
 
-    from filesense_rl.env.episode import run_many
     from filesense_rl.env.image import docker_available
-    from filesense_rl.solvers.baselines import SOLVERS
+    from filesense_rl.solvers.baselines import CONTENT_SOLVERS, SOLVERS, score_records
+    from filesense_rl.tasks.build import CONTENT
     from filesense_rl.tasks.store import load_task_set
 
-    if not docker_available():
-        print("filesense tasks check: Docker is not available", file=sys.stderr)
-        return 1
     records = load_task_set(args.dir)
     if args.solver == "reference":
         records = [r for r in records if r.reference is not None]
+    if args.solver not in SOLVERS:
+        records = [r for r in records if r.task.family in CONTENT]
+    if args.solver not in CONTENT_SOLVERS:
+        records = [r for r in records if r.task.family not in CONTENT]
     records = records[: args.limit] if args.limit is not None else records
-    solver = SOLVERS[args.solver]
-    episodes = run_many([(r.spec, r.key, solver(r)) for r in records], workers=args.workers)
+    if any(r.task.family not in CONTENT for r in records) and not docker_available():
+        print("filesense tasks check: Docker is not available", file=sys.stderr)
+        return 1
+    scores = score_records(records, args.solver, workers=args.workers)
     by_family: dict[str, list[float]] = defaultdict(list)
+    clear: dict[str, list[float]] = defaultdict(list)  # leaving out ambiguous keys
     fails: dict[str, int] = defaultdict(int)
-    for r, e in zip(records, episodes, strict=True):
-        by_family[r.task.family].append(e.score.reward)
-        fails[r.task.family] += e.score.hard_fail is not None
+    for r, s in zip(records, scores, strict=True):
+        assert s is not None
+        by_family[r.task.family].append(s.reward)
+        if not r.key.ambiguous:
+            clear[r.task.family].append(s.reward)
+        fails[r.task.family] += s.hard_fail is not None
     print(f"solver {args.solver}: {len(records)} tasks")
-    print(f"{'family':<8}{'tasks':>7}{'mean':>9}{'min':>9}{'max':>9}{'hard fails':>12}")
+    print(
+        f"{'family':<8}{'tasks':>7}{'mean':>9}{'min':>9}{'max':>9}{'hard fails':>12}"
+        f"{'ambiguous':>11}{'clear mean':>12}"
+    )
     for fam in sorted(by_family):
-        xs = by_family[fam]
+        xs, ys = by_family[fam], clear[fam]
         mean = sum(xs) / len(xs)
-        print(f"{fam:<8}{len(xs):>7}{mean:>9.3f}{min(xs):>9.3f}{max(xs):>9.3f}{fails[fam]:>12}")
+        clear_mean = f"{sum(ys) / len(ys):>12.3f}" if ys else f"{'-':>12}"
+        print(
+            f"{fam:<8}{len(xs):>7}{mean:>9.3f}{min(xs):>9.3f}{max(xs):>9.3f}{fails[fam]:>12}"
+            f"{len(xs) - len(ys):>11}{clear_mean}"
+        )
     return 0
 
 
@@ -238,9 +252,9 @@ def build_parser() -> argparse.ArgumentParser:
             g.set_defaults(func=_cmd_tasks_gen)
             c = tsub.add_parser("check", help="run a solver on a task set and report rewards")
             c.add_argument("dir", type=Path, help="task set directory")
-            from filesense_rl.solvers.baselines import SOLVERS
+            from filesense_rl.solvers.baselines import CONTENT_SOLVERS, SOLVERS
 
-            c.add_argument("--solver", choices=sorted(SOLVERS), default="oracle")
+            c.add_argument("--solver", choices=sorted(SOLVERS | CONTENT_SOLVERS), default="oracle")
             c.add_argument("--workers", type=int, default=8, help="parallel sandboxes")
             c.add_argument("--limit", type=_count, help="only the first N tasks")
             c.set_defaults(func=_cmd_tasks_check)

@@ -2,8 +2,8 @@
 
 The options are the file's true type plus three distractors a file with its extension
 could plausibly be, so the name and extension alone leave real doubt and a peek settles
-it. Types are drawn evenly (photos would swamp everything otherwise), and half the time
-a file whose name noise has hidden is preferred. Every target has a preview.
+it. Half the time the target is a file whose name noise has hidden (any type); otherwise
+types are drawn evenly (photos would swamp everything). Every target has a preview.
 """
 
 from __future__ import annotations
@@ -58,10 +58,12 @@ def classify(spec: TreeSpec, rng: random.Random) -> Built | None:
         by_type.setdefault(f.hidden.doc_type, []).append(f)
     if not by_type:
         return None
-    doc_type = rng.choice(sorted(by_type))
-    pool = by_type[doc_type]
-    hidden = [f for f in pool if renamed(f)]
-    f = rng.choice(hidden if hidden and rng.random() < 0.5 else pool)
+    hidden = [f for f in files if renamed(f)]
+    if hidden and rng.random() < 0.5:
+        f = rng.choice(hidden)
+    else:
+        f = rng.choice(by_type[rng.choice(sorted(by_type))])
+    doc_type = f.hidden.doc_type
     options = options_for(doc_type, extension(basename(f.path)), rng)
     instruction = (
         f"What kind of document is {shell_escape(f.path)}? Give a probability for each of "

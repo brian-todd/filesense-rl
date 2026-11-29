@@ -14,7 +14,9 @@ from filesense_rl.schema import (
     ProbabilitiesPayload,
     TreeSpec,
 )
-from filesense_rl.tasks.build import TaskRecord, generate
+from filesense_rl.solvers.baselines import score_records
+from filesense_rl.solvers.heuristic import guess_type
+from filesense_rl.tasks.build import CONTENT, TaskRecord, generate
 from filesense_rl.tasks.classify import BY_EXTENSION, N_OPTIONS
 from filesense_rl.tasks.common import basename, extension
 from filesense_rl.tasks.evidence import (
@@ -159,3 +161,34 @@ def test_by_extension_offers_distractors(doc_type: DocType) -> None:
     ext = "jpg" if doc_type == DocType.PHOTO else "pdf"
     assert doc_type in BY_EXTENSION[ext]
     assert len(BY_EXTENSION[ext]) >= N_OPTIONS
+
+
+# ------------------------------------------------------------ baselines --
+
+
+@pytest.mark.parametrize(
+    ("path", "want"),
+    [
+        ("Downloads/2021-01 pay stub.pdf", DocType.PAY_STUB),
+        ("Documents/Finance/Harrison Platinum Card/2024/2024-05 statement.pdf",
+         DocType.CREDIT_CARD_STATEMENT),
+        ("Downloads/20211004-stmt.pdf", DocType.BANK_STATEMENT),
+        ("Documents/Medical/2021/checkup.pdf", DocType.MEDICAL_RECORD),  # from the folder
+        ("Pictures/2022/Lima/20220323_073209.jpg", DocType.PHOTO),  # from the extension
+        ("Downloads/99e2c1e1.bin", None),
+    ],
+)  # fmt: skip
+def test_guess_type(path: str, want: DocType | None) -> None:
+    assert guess_type(path) == want
+
+
+def test_heuristic_sits_between_the_floors_and_the_oracle() -> None:
+    records = list(generate(9, 120, CONTENT, trees="life-small"))
+    mean = {}
+    for solver in ("oracle", "heuristic", "noop", "print-all"):
+        scores = score_records(records, solver)
+        assert all(s is not None for s in scores)
+        mean[solver] = sum(s.reward for s in scores if s) / len(scores)
+    assert mean["oracle"] == 1.0
+    assert mean["noop"] == 0.0
+    assert mean["print-all"] < mean["heuristic"] < mean["oracle"]

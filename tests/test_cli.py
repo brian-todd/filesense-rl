@@ -141,3 +141,19 @@ def test_tasks_check_limit(
     with pytest.raises(SystemExit):
         main(["tasks", "check", str(out), "--limit", "-1"])
     assert "must be 0 or more" in capsys.readouterr().err
+
+
+def test_tasks_check_content_needs_no_docker(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "content"
+    gen = ["tasks", "gen", "--n", "12", "--families", "G,H,I,J,K,L", "--trees", "life-small"]
+    assert main([*gen, "--out", str(out)]) == 0
+    capsys.readouterr()
+    assert main(["tasks", "check", str(out), "--solver", "heuristic"]) == 0
+    report = capsys.readouterr().out
+    assert "solver heuristic: 12 tasks" in report
+    assert "clear mean" in report
+    assert main(["tasks", "check", str(out), "--solver", "oracle"]) == 0
+    lines = capsys.readouterr().out.splitlines()[2:]
+    assert [line.split()[2] for line in lines] == ["1.000"] * 6
