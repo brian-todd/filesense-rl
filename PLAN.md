@@ -4,7 +4,7 @@ Nov 25, 2026 · @Brian Todd
 
 ## Overview
 
-FileSense generates synthetic personal filesystems with hidden ground truth, then trains a small language model (0.5–3B) to answer questions about them and reorganize them from metadata, with optional file peeking. One generator produces both the SFT data and the RL (GRPO) environment.
+FileSense generates synthetic personal filesystems with hidden ground truth, then trains a small vision-language model (Gemma 4 E2B, about 2B effective parameters) to answer questions about them and reorganize them from metadata, with optional file peeking. One generator produces both the SFT data and the RL (GRPO) environment.
 
 **Goals for v1**
 
@@ -339,7 +339,7 @@ Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL 
      - **Shape** (`stats/shape.py`, `filesense gen --report`): depth, files per folder, size spread, folders per file, and distinct names, against loose bands set before looking at output (citing the FAST '07/'09 metadata studies). Bands describe typical trees: at most 5% of a set may fall outside any one band; file count and depth are hard limits.
      - **Reuse by Phase 3:** `filesense tasks gen --trees life-small` builds families A–F on life trees; the template generator stays the default.
      - **Results:** 100 full trees (about 2,600 files each, ~60 ms per tree) are reproducible, labeled, and in shape; the oracle and reference scripts score 1.0 on 300 tasks built on life trees. `DocType` is frozen.
-5. **Content binding, peek, read\_mode.** One adapter per dataset, lazy pointer resolution, text renderings (captions, OCR lines, receipt fields, track tags), optional thumbnails.
+5. **Content binding, peek, read\_mode.** One adapter per dataset, lazy pointer resolution, text renderings (captions, OCR lines, receipt fields, track tags), and thumbnails for `peek_render: image`.
    - *Done when:* sampled content matches its file's `doc_type` for every adapter; `peek` is refused in `none` mode; the budget is enforced; disk use stays small until files are peeked.
 6. **Content inference tasks.** Classify, link to event, pick the final version, flag sensitive files, find a document, explain a folder. Probability outputs scored with Brier.
    - *Done when:* an oracle that reads hidden labels scores \~1.0; a metadata heuristic baseline's score is recorded; tasks the generator marks as truly ambiguous are flagged in the answer key.
@@ -436,8 +436,9 @@ None of these block Phases 0–3. Make each call before the phase that needs it.
 
 - [ ] **Project name.** "FileSense" is a placeholder.
 - [ ] **Code license:** Apache-2.0 or MIT. Not chosen yet; no LICENSE file until then.
-- [ ] **Base model** for SFT and GRPO, and how many GPUs you have. This decides LoRA vs full fine-tune. Needed by Phase 9.
-- [ ] **Text-only or vision peek.** Text renderings keep a text-only model; thumbnails need a small vision-language model. Needed by Phase 5.
+- [x] **Base model:** `google/gemma-4-E2B-it` (decided 2026-11-29). Apache-2.0; text, image, and audio in; native tool calling; a per-image token budget of 70, 140, 280, 560, or 1,120; 128K context; TRL supports fine-tuning it, including images returned by tools. It is 2.3B effective but 5.1B with its per-layer embeddings, which all load for training. `google/gemma-4-E4B-it` (4.5B effective) is the step up if E2B is too weak; `Qwen/Qwen3-VL-2B-Instruct` (Apache-2.0) is the fallback.
+- [ ] **GPUs and fine-tune style:** how many GPUs, and LoRA vs full fine-tune. Needed by Phase 9.
+- [x] **Vision peek** (decided 2026-11-29): `peek` can return a thumbnail (`peek_render: image`) as well as a text rendering; `text` stays the default and training covers both. Thumbnails are a fixed size, so content work doesn't depend on the model; the per-image token budget is set at training time.
 - [x] **First RL format:** one-shot bash on small trees first (decided 2026-11-28). Multi-turn tools on large trees come later; both modes already run in the Phase 2 sandbox.
 - [x] **Teacher model:** deferred (decided 2026-11-28). Phase 4 uses templates, Faker, and curated lists. A ≤1B Apache-licensed model may later grow the NameBank offline (Deferred items). For Phase 8, trajectories come mainly from the oracle and reference scripts; a larger open model on the multi-GPU training machine is optional. Real-drive labeling needs a larger model, decided then.
 - [ ] **Findability evaluator:** the model being trained, a frozen copy of it, or a larger model. A frozen copy is cheapest; a larger model is harder to game.
