@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -102,7 +103,9 @@ def test_tasks_gen_on_life_trees(tmp_path: Path, capsys: pytest.CaptureFixture[s
 
     out = tmp_path / "life"
     assert main(["tasks", "gen", "--n", "6", "--trees", "life-small", "--out", str(out)]) == 0
-    assert '"trees":"life-small"' in (out / "manifest.json").read_text()
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["trees"] == "life-small"
+    assert manifest["generator_version"].startswith("life-")
     assert load_task_set(out) == list(generate(0, 6, trees="life-small"))
 
 

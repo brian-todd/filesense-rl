@@ -14,7 +14,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from filesense_rl.emit.template import GENERATOR_VERSION
 from filesense_rl.schema import AnswerKey, Task, TreeSpec, load_spec, save_spec
 from filesense_rl.tasks.build import TaskRecord
 
@@ -31,6 +30,7 @@ def save_task_set(records: Iterable[TaskRecord], out: Path, meta: dict[str, Any]
         raise FileExistsError(f"output directory is not empty: {out}")
     (out / "trees").mkdir(parents=True, exist_ok=True)
     count = 0
+    versions: set[str] = set()
     with (out / "tasks.jsonl").open("w", encoding="utf-8") as fh:
         for r in records:
             tree = out / "trees" / f"{r.task.tree_ref}.json"
@@ -43,7 +43,9 @@ def save_task_set(records: Iterable[TaskRecord], out: Path, meta: dict[str, Any]
             }
             fh.write(_canonical(line) + "\n")
             count += 1
-    manifest = {**meta, "generator_version": GENERATOR_VERSION, "count": count}
+            versions.add(r.spec.generator_version)
+    # The generator(s) that made the trees, e.g. "template-3" or "life-2".
+    manifest = {**meta, "generator_version": ",".join(sorted(versions)), "count": count}
     (out / "manifest.json").write_text(_canonical(manifest) + "\n", encoding="utf-8")
     return count
 
