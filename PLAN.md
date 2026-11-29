@@ -197,7 +197,7 @@ class AnswerKey(SpecModel):
                                      # ["."] = anywhere in home, [] = read-only task
     ambiguous: bool = False          # generator's call: visible evidence doesn't pin the answer
 
-# Typed payloads. "grouping" gets its own in Phase 7.
+# Typed payloads, one per kind.
 class Placement(SpecModel):
     path: str                        # the file's path in the spec
     target: str | None               # where it must end up; None = must end up deleted
@@ -227,6 +227,16 @@ class FieldsPayload(SpecModel):      # kind="fields": L explain folder
     event_type: EventType | None     # the event type most of its files share; None = no event
     years: list[int]                 # [first, last] year its files span
     doc_types: list[DocType]         # the types that make up much of the folder
+
+class FindQuery(SpecModel):          # a findability probe
+    text: str                        # "the boarding pass from my 2021 trip to Montreal"
+    targets: list[str]               # original paths; reaching any one counts
+
+class GroupingPayload(SpecModel):    # kind="grouping": M intelligent organize
+    groups: list[list[str]]          # files sharing a hidden event (events that read the same merged)
+    fixed: list[str]                 # must stay put: dotfiles, git repo contents, symlinks
+    bundles: list[list[str]] = []    # must end in one folder, still sharing a stem (RAW + .xmp)
+    queries: list[FindQuery] = []    # at most 10
 
 class RewardConfig(SpecModel):       # fields as in the rewards: section of the config below
     ...
@@ -408,7 +418,7 @@ Every task family has a deterministic answer key built from the `TreeSpec`; no f
 **Composite reward for family M** (weights from the config):
 
 ```latex
-R = 0.5\,F1_{\text{pairs}} + w_f \cdot \text{findability} - w_c \cdot \text{churn} - c_p \cdot \text{peeks} - c_s \cdot \text{steps}
+R = (1 - w_f)\,F1_{\text{pairs}} + w_f \cdot \text{findability} - w_c \cdot \text{churn} - c_p \cdot \text{peeks} - c_s \cdot \text{steps}
 ```
 
 - **Pairwise grouping F1:** over all file pairs, do files that share a hidden `event_id` (or project) end up in the same folder, and unrelated files apart? Ignores folder names, so naming can't game it.
@@ -476,7 +486,8 @@ None of these block Phases 0–3. Make each call before the phase that needs it.
 - [x] **Vision peek** (decided 2026-11-29): `peek` can return a thumbnail (`peek_render: image`) as well as a text rendering; `text` stays the default and training covers both. Thumbnails are a fixed size, so content work doesn't depend on the model; the per-image token budget is set at training time.
 - [x] **First RL format:** one-shot bash on small trees first (decided 2026-11-28). Multi-turn tools on large trees come later; both modes already run in the Phase 2 sandbox.
 - [x] **Teacher model:** deferred (decided 2026-11-28). Phase 4 uses templates, Faker, and curated lists. A ≤1B Apache-licensed model may later grow the NameBank offline (Deferred items). For Phase 8, trajectories come mainly from the oracle and reference scripts; a larger open model on the multi-GPU training machine is optional. Real-drive labeling needs a larger model, decided then.
-- [ ] **Findability evaluator:** the model being trained, a frozen copy of it, or a larger model. A frozen copy is cheapest; a larger model is harder to game.
+- [x] **Findability evaluator** (decided 2026-11-29): a `Finder` interface with a deterministic word-matching navigator for Phase 7, run on every episode. In Phase 9, plug in a frozen copy of the base model (the policy with its LoRA adapters disabled, so no extra memory).
+- [x] **Family M rules** (decided 2026-11-29): git repos stay where they are (moving any file in one is a hard fail); the composite is (1 − `findability_weight`) × pair F1 + `findability_weight` × findability, so its ceiling is 1.0 like every other family.
 - [ ] **Held-out split:** which archetypes and naming styles never appear in training.
 - [ ] **Real-drive test set:** which of your folders to scan, and which teacher labels them.
 

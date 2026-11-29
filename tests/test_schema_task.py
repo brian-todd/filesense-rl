@@ -9,6 +9,7 @@ from filesense_rl.schema import (
     AnswerKey,
     AnswerPayload,
     FieldsPayload,
+    GroupingPayload,
     Placement,
     PredicatePayload,
     ProbabilitiesPayload,
@@ -69,10 +70,9 @@ def test_typed_payload_per_kind() -> None:
     assert isinstance(f.typed_payload(), FieldsPayload)
     assert f.payload["doc_types"] == ["photo"]  # stored as plain values
     assert key("fields", fields | {"event_type": None}).payload["event_type"] is None
-    later = key("grouping", {"anything": 1})  # unchecked until Phase 7
-    assert later.payload == {"anything": 1}
-    with pytest.raises(ValueError, match="no payload model"):
-        later.typed_payload()
+    g = key("grouping", {"groups": [["a", "b"]], "fixed": ["link"]})
+    assert isinstance(g.typed_payload(), GroupingPayload)
+    assert g.payload == {"groups": [["a", "b"]], "fixed": ["link"], "bundles": [], "queries": []}
 
 
 @pytest.mark.parametrize(
@@ -136,6 +136,36 @@ def test_typed_payload_per_kind() -> None:
             "event_type",
         ),
         ("fields", {"event_type": None, "years": [2022, 2022], "doc_types": []}, "non-empty"),
+        ("grouping", {"groups": [[]], "fixed": []}, "empty group"),
+        ("grouping", {"groups": [["a"], ["a", "b"]], "fixed": []}, "one group only"),
+        ("grouping", {"groups": [["a"]], "fixed": ["a"]}, "fixed file can't be in a group"),
+        ("grouping", {"groups": [], "fixed": [], "bundles": [["a"]]}, "at least two"),
+        (
+            "grouping",
+            {"groups": [], "fixed": [], "bundles": [["a", "b"], ["b", "c"]]},
+            "one bundle",
+        ),
+        ("grouping", {"groups": [], "fixed": ["a"], "bundles": [["a", "b"]]}, "in a bundle"),
+        (
+            "grouping",
+            {"groups": [], "fixed": [], "queries": [{"text": " ", "targets": ["a"]}]},
+            "text",
+        ),
+        (
+            "grouping",
+            {"groups": [], "fixed": [], "queries": [{"text": "x", "targets": []}]},
+            "target",
+        ),
+        (
+            "grouping",
+            {"groups": [], "fixed": ["a"], "queries": [{"text": "x", "targets": ["a"]}]},
+            "fixed file",
+        ),
+        (
+            "grouping",
+            {"groups": [], "fixed": [], "queries": [{"text": "x", "targets": ["a"]}] * 11},
+            "at most 10",
+        ),
     ],
 )
 def test_bad_payloads_rejected(kind: str, payload: dict[str, Any], match: str) -> None:
@@ -164,6 +194,12 @@ def test_check_key_accepts_a_good_key() -> None:
     check_key(_tree(), key("set", {"answer": ["Downloads", "link"], "answer_type": "path"}))
     probs = {"options": ["Downloads/a.pdf", "link"], "answer": "link", "answer_type": "path"}
     check_key(_tree(), key("probabilities", probs))
+    grouping = {
+        "groups": [["Downloads/a.pdf", "Downloads/b.zip"]],
+        "fixed": ["link"],
+        "queries": [{"text": "the zip", "targets": ["Downloads/b.zip"]}],
+    }
+    check_key(_tree(), key("grouping", grouping))
     # Placements may swap two files: the final paths are still unique.
     check_key(
         _tree(),
@@ -196,6 +232,9 @@ def test_check_key_accepts_a_good_key() -> None:
             ),
             "not a file",
         ),
+        (key("grouping", {"groups": [["nope"]], "fixed": ["link"]}), "not in the tree"),
+        (key("grouping", {"groups": [[".ssh/id_ed25519"]], "fixed": ["link"]}), "protected"),
+        (key("grouping", {"groups": [], "fixed": []}), "symlinks must be fixed"),
     ],
 )
 def test_check_key_rejects(k: AnswerKey, match: str) -> None:
@@ -212,6 +251,8 @@ def test_reward_config_defaults_match_plan() -> None:
         RewardConfig(data_loss=0.5)
     with pytest.raises(ValidationError):
         RewardConfig(error_cost=-0.1)
+    with pytest.raises(ValidationError):
+        RewardConfig(findability_weight=1.5)  # family M: (1 - w) * F1 + w * findability
 
 
 def test_placement_model_direct() -> None:

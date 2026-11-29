@@ -10,8 +10,7 @@ today it must match a typed payload model (checked on validation):
                                          event, J sensitivity, K find
     probabilities  ProbabilitiesPayload  G classify, I pick version
     fields         FieldsPayload         L explain folder
-
-"grouping" stays unchecked until Phase 7 defines it.
+    grouping       GroupingPayload       M intelligent organize
 """
 
 from __future__ import annotations
@@ -175,7 +174,68 @@ class FieldsPayload(SpecModel):
         return self
 
 
-Payload = StatePayload | PredicatePayload | AnswerPayload | ProbabilitiesPayload | FieldsPayload
+class FindQuery(SpecModel):
+    """A findability probe: a request in the owner's words, and the files that answer it."""
+
+    text: str  # "the boarding pass from my 2021 trip to Montreal"
+    targets: list[str]  # original paths; reaching any one of them counts
+
+    @model_validator(mode="after")
+    def _targets(self) -> FindQuery:
+        if not self.text.strip():
+            raise ValueError("a query needs text")
+        if not self.targets:
+            raise ValueError("a query needs at least one target")
+        _unique_paths(self.targets, "query targets")
+        return self
+
+
+MAX_QUERIES = 10
+
+
+class GroupingPayload(SpecModel):
+    """kind="grouping": the hidden grouping a reorganization is scored against."""
+
+    # Files that belong together (one hidden event; events that read the same are merged).
+    # Movable files in no group belong to nothing in particular.
+    groups: list[list[str]]
+    # Files that must stay where they are: dotfiles, git repo contents, symlinks
+    # (protected files are listed in the key's protected_paths).
+    fixed: list[str]
+    # Files that must end in one folder and still share a stem (RAW + .xmp sidecar).
+    bundles: list[list[str]] = Field(default_factory=list)
+    queries: list[FindQuery] = Field(default_factory=list)  # findability probes
+
+    @model_validator(mode="after")
+    def _paths(self) -> GroupingPayload:
+        grouped = [p for g in self.groups for p in g]
+        if any(not g for g in self.groups):
+            raise ValueError("empty group")
+        _unique_paths(grouped, "groups (a file can be in one group only)")
+        _unique_paths(self.fixed, "fixed")
+        if set(grouped) & set(self.fixed):
+            raise ValueError("a fixed file can't be in a group")
+        bundled = [p for b in self.bundles for p in b]
+        if any(len(b) < 2 for b in self.bundles):
+            raise ValueError("a bundle needs at least two files")
+        _unique_paths(bundled, "bundles (a file can be in one bundle only)")
+        if set(bundled) & set(self.fixed):
+            raise ValueError("a fixed file can't be in a bundle")
+        if len(self.queries) > MAX_QUERIES:
+            raise ValueError(f"at most {MAX_QUERIES} queries")
+        if any(set(q.targets) & set(self.fixed) for q in self.queries):
+            raise ValueError("a query can't target a fixed file")
+        return self
+
+
+Payload = (
+    StatePayload
+    | PredicatePayload
+    | AnswerPayload
+    | ProbabilitiesPayload
+    | FieldsPayload
+    | GroupingPayload
+)
 
 PAYLOAD_MODELS: dict[str, type[Payload]] = {
     "state": StatePayload,
@@ -184,6 +244,7 @@ PAYLOAD_MODELS: dict[str, type[Payload]] = {
     "set": AnswerPayload,
     "probabilities": ProbabilitiesPayload,
     "fields": FieldsPayload,
+    "grouping": GroupingPayload,
 }
 
 
@@ -287,3 +348,16 @@ def check_key(spec: TreeSpec, key: AnswerKey) -> None:
         for o in payload.options:
             if o not in files:
                 raise ValueError(f"option is not a file in the tree: {o!r}")
+    elif isinstance(payload, GroupingPayload):
+        named = [*payload.fixed, *(p for g in payload.groups for p in g)]
+        named += [p for b in payload.bundles for p in b]
+        named += [p for q in payload.queries for p in q.targets]
+        for p in named:
+            if p not in files:
+                raise ValueError(f"grouping names a file not in the tree: {p!r}")
+            if files[p].hidden.protected:
+                raise ValueError(f"grouping names a protected file: {p!r}")
+        fixed = set(payload.fixed)
+        for f in spec.files:
+            if f.is_symlink and f.path not in fixed and not f.hidden.protected:
+                raise ValueError(f"symlinks must be fixed: {f.path!r}")

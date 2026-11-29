@@ -17,4 +17,4 @@ class RewardConfig(SpecModel):
     data_loss: float = Field(default=-1.0, le=0)
     # Weights.
     churn_weight: float = Field(default=0.1, ge=0)  # side effects nobody asked for
-    findability_weight: float = Field(default=0.3, ge=0)  # family M
+    findability_weight: float = Field(default=0.3, ge=0, le=1)  # family M, vs pair F1
