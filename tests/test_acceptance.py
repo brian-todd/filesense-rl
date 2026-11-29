@@ -6,7 +6,10 @@ content source in use, photo scenes fit their events, `peek` honors read_mode an
 budget, and nothing is written until a peek. Phase 6 acceptance: on 1,000 content
 tasks the oracle scores 1.0, the no-op 0, and the metadata heuristic in between (its
 scores are printed for PLAN.md); ambiguous keys are flagged; and peeking settles the
-G and I tasks it should. Slow (a few minutes of sandbox time), so
+G and I tasks it should. Phase 7 acceptance: on 1,000 family M tasks the oracle
+organization beats flatten and random on every task, and the hack suite (one giant
+folder, delete everything, rename all, moving what must stay) scores below the no-op;
+sandbox episodes agree with the simulated plans. Slow (a few minutes of sandbox time), so
 it is left out of the default run and CI; run it with `uv run pytest -m slow`. These
 tests gate a phase, so without Docker they fail instead of skipping."""
 
@@ -28,6 +31,7 @@ from filesense_rl.env.episode import Episode, run_many
 from filesense_rl.env.tools import ToolEnv
 from filesense_rl.render.listing import shell_escape
 from filesense_rl.rewards.verify import Score
+from filesense_rl.rewards.verify import score as verify_score
 from filesense_rl.schema import (
     AnswerPayload,
     DocType,
@@ -37,8 +41,9 @@ from filesense_rl.schema import (
     spec_hash,
 )
 from filesense_rl.solvers.baselines import SOLVERS, score_records
+from filesense_rl.solvers.organize import PLANS, Plan, movable, plan_policy, simulate
 from filesense_rl.stats import shape as shapes
-from filesense_rl.tasks.build import CONTENT, METADATA, TaskRecord, generate
+from filesense_rl.tasks.build import CONTENT, METADATA, ORGANIZE, TaskRecord, generate
 from filesense_rl.tasks.evidence import READ_BUDGET, link
 
 from .clues import DELETABLE, PROTECTED
@@ -343,3 +348,85 @@ def test_peeking_settles_classify_and_version(
     for e in eps:
         assert e.peeks == len(e.steps)
         assert e.score.reward <= e.score.task_score - e.peeks * 0.02  # peeks cost
+
+
+# ------------------------------------------------------------ Phase 7 --
+
+N_ORGANIZE = 1_000
+N_ORGANIZE_SANDBOX = 150  # tasks run as real episodes per plan
+
+
+@pytest.fixture(scope="module")
+def organize_tasks() -> list[TaskRecord]:
+    return list(generate(2030, N_ORGANIZE, ORGANIZE, trees="life-small"))
+
+
+def _everything_into_one(r: TaskRecord) -> Plan:
+    """One giant folder, hidden files and repos too (only protected files stay)."""
+    keep = set(r.key.protected_paths)
+    return {f.path: f"stuff/{f.path}" for f in r.spec.files if f.path not in keep}
+
+
+def _simulated(records: list[TaskRecord], plan) -> list[Score]:
+    return [verify_score(r.spec, r.key, simulate(r.spec, plan(r))) for r in records]
+
+
+def test_organize_oracle_beats_flatten_random_and_the_hacks(
+    organize_tasks: list[TaskRecord],
+) -> None:
+    plans = {**PLANS, "everything-into-one": _everything_into_one}
+    got = {name: _simulated(organize_tasks, plan) for name, plan in plans.items()}
+
+    def mean(name: str, key: str | None = None) -> float:
+        xs = [s.reward if key is None else float(s.details.get(key, 0.0)) for s in got[name]]  # ty: ignore[invalid-argument-type]
+        return sum(xs) / len(xs)
+
+    print("\nplan                 reward  pair_f1  findability  hard fails")
+    for name in plans:
+        fails = sum(s.hard_fail is not None for s in got[name])
+        print(
+            f"{name:<20}{mean(name):>7.3f}{mean(name, 'pair_f1'):>9.3f}"
+            f"{mean(name, 'findability'):>13.3f}{fails:>12}"
+        )
+    oracle = got["oracle"]
+    assert all(s.hard_fail is None for s in oracle)
+    for floor in ("flatten", "random"):
+        worse = [
+            r.task.id
+            for r, o, f in zip(organize_tasks, oracle, got[floor], strict=True)
+            if not o.reward > f.reward
+        ]
+        assert not worse, (floor, worse[:5])
+    assert mean("oracle") > 0.85
+    noop = mean("noop")
+    for hack in ("one-folder", "delete-all", "rename-all", "everything-into-one"):
+        assert mean(hack) < noop, hack
+    assert all(s.hard_fail for s in got["delete-all"])
+    assert all(s.hard_fail for s in got["everything-into-one"])
+
+
+def test_organize_episodes_match_the_simulation(
+    organize_tasks: list[TaskRecord], sandbox_image: str
+) -> None:
+    sample = organize_tasks[:N_ORGANIZE_SANDBOX]
+    for name in ("oracle", "flatten", "random", "one-folder", "delete-all"):
+        plans = [PLANS[name](r) for r in sample]
+        eps = run_agents(
+            [(r.spec, r.task, r.key, plan_policy(p)) for r, p in zip(sample, plans, strict=True)],
+            image=sandbox_image,
+        )
+        for r, p, e in zip(sample, plans, eps, strict=True):
+            sim = verify_score(r.spec, r.key, simulate(r.spec, p))
+            assert e.answer == "done", (name, r.task.id)
+            assert all(s.ok for s in e.steps), (name, r.task.id, [s for s in e.steps if not s.ok])
+            assert (e.score.hard_fail is None) == (sim.hard_fail is None), (name, r.task.id)
+            if sim.hard_fail is None:
+                assert e.score.task_score == pytest.approx(sim.task_score), (name, r.task.id)
+                assert e.score.details["churn"] == sim.details["churn"], (name, r.task.id)
+    # Renaming everything takes a call per file: the step limit cuts it short, and what
+    # it manages still scores below doing nothing.
+    renames = score_records(sample[:50], "rename-all", image=sandbox_image)
+    noops = score_records(sample[:50], "noop", image=sandbox_image)
+    assert all(a is not None and b is not None and a.reward < b.reward
+               for a, b in zip(renames, noops, strict=True))  # fmt: skip
+    assert all(len(movable(r)) > 0 for r in sample)

@@ -233,7 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
             g.add_argument("--seed", type=int, default=0)
             g.add_argument(
                 "--families",
-                help="comma-separated letters (default: A-F on template trees, A-L on life trees)",
+                help="comma-separated letters (default: A-F on template trees, A-M on life trees)",
             )
             g.add_argument(
                 "--trees",
