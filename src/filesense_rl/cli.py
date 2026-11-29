@@ -14,7 +14,7 @@ _PENDING: dict[str, tuple[str, int]] = {
     "sft": ("Render SFT trajectories.", 8),
     "eval": ("Run the eval harness.", 9),
 }
-_ORDER = ["gen", "materialize", "sandbox", "tasks", "sft", "eval"]
+_ORDER = ["gen", "materialize", "sandbox", "tasks", "content", "sft", "eval"]
 
 
 def _count(text: str) -> int:
@@ -157,6 +157,20 @@ def _cmd_tasks_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_content_fetch(args: argparse.Namespace) -> int:
+    from filesense_rl.content.adapters import open_images
+
+    files = (
+        open_images.FILES
+        if args.files is None
+        else tuple(f"data/train_0-{i:05d}-of-00100.parquet" for i in range(args.files))
+    )
+    print(f"fetching {len(files)} Open Images files (~494 MB each) into {args.root}")
+    kept = open_images.fetch(args.root, files)
+    print(f"kept {sum(kept.values())} photos: " + ", ".join(f"{k} {n}" for k, n in kept.items()))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="filesense",
@@ -219,6 +233,26 @@ def build_parser() -> argparse.ArgumentParser:
             c.add_argument("--workers", type=int, default=8, help="parallel sandboxes")
             c.add_argument("--limit", type=_count, help="only the first N tasks")
             c.set_defaults(func=_cmd_tasks_check)
+        elif name == "content":
+            from filesense_rl.content.thumbnail import DEFAULT_CACHE
+
+            help_text = "Fetch real content sources into the content cache."
+            p = sub.add_parser(name, help=help_text, description=help_text)
+            csub = p.add_subparsers(dest="action", metavar="ACTION", required=True)
+            f = csub.add_parser("fetch", help="download a source and index it")
+            f.add_argument("source", choices=["photos"], help="photos: Open Images")
+            f.add_argument(
+                "--files",
+                type=_count,
+                help="how many parquet files to read (default 3, ~494 MB each)",
+            )
+            f.add_argument(
+                "--root",
+                type=Path,
+                default=DEFAULT_CACHE,
+                help=f"content cache (default {DEFAULT_CACHE})",
+            )
+            f.set_defaults(func=_cmd_content_fetch)
         elif name == "sandbox":
             help_text = "Build the sandbox image or remove leftover sandbox containers."
             p = sub.add_parser(name, help=help_text, description=help_text)

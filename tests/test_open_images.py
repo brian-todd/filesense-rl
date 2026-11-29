@@ -119,3 +119,18 @@ def test_photo_peeks_show_the_real_caption_and_thumbnail(fetched: Path, tmp_path
         assert have(spec, f, False) == type(got)(got.text, None)
         shown += 1
     assert shown > 0
+
+
+def test_cli_fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    from filesense_rl.cli import main
+
+    def download(filename: str, dest: Path) -> Path:
+        assert filename == "data/train_0-00000-of-00100.parquet"
+        out = dest / "shard.parquet"
+        _shard(out, 0)
+        return out
+
+    monkeypatch.setattr(open_images, "_download", download)
+    assert main(["content", "fetch", "photos", "--files", "1", "--root", str(tmp_path)]) == 0
+    assert "kept 6 photos" in capsys.readouterr().out
+    assert photo(tmp_path, "party:0") is not None

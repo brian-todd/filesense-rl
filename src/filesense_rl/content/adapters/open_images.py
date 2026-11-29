@@ -87,12 +87,14 @@ def fetch(
     root: Path,
     files: Sequence[str] = FILES,
     *,
-    download: Callable[[str, Path], Path] = _download,
+    download: Callable[[str, Path], Path] | None = None,
     cap: int = CAP,
     log: Callable[[str], None] = print,
 ) -> dict[str, int]:
     """Build the photo index under `root`; returns photos kept per scene."""
     import pyarrow.parquet as pq  # only fetching needs it
+
+    download = download or _download
 
     base = _dir(root)
     thumbs = base / "thumbs"
