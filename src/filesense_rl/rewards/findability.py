@@ -14,7 +14,8 @@ query's weight, so a photo from the wrong trip doesn't count; ties split the cre
 
 So a photo named IMG_0481.HEIC is findable only inside a folder that names its event, and
 a file renamed to noise only once it gets a real name. Media files also carry their kind
-("photo", "video") as a word, since a camera name rarely says it. Words for the kind of
+("photo", "screenshot", "video", "audio track") as words, since a camera name rarely says
+it. Words for the kind of
 event ("trip", "job") don't count: the event's own name finds it. Hidden entries are
 skipped.
 """
@@ -42,10 +43,13 @@ _STOP = frozenset(
         "trip", "term", "job", "hobby", "visit", "project", "move", "buying",
     }
 )  # fmt: skip
-_KIND = {
-    **dict.fromkeys(("jpg", "jpeg", "heic", "png", "nef", "cr2", "arw", "dng"), "photo"),
-    **dict.fromkeys(("mp4", "mov"), "video"),
-    **dict.fromkeys(("mp3", "m4a", "flac", "wav"), "song"),
+# What a media file is, by extension, in the words a request would use ("a photo from
+# my trip", "an audio track from ..."), since a camera or player name rarely says it.
+KINDS: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(("jpg", "jpeg", "heic", "nef", "cr2", "arw", "dng"), ("photo",)),
+    "png": ("screenshot",),
+    **dict.fromkeys(("mp4", "mov"), ("video",)),
+    **dict.fromkeys(("mp3", "m4a", "flac", "wav"), ("audio", "track")),
 }
 _YEAR = re.compile(r"(?<!\d)(19\d\d|20\d\d)(?=\d{4}(?!\d)|(?!\d))")
 
@@ -69,13 +73,15 @@ def terms(text: str) -> set[str]:
     return out
 
 
+def kind_words(path: str) -> set[str]:
+    """The words a media file's kind adds to its name (empty for other files)."""
+    ext = posixpath.splitext(path)[1].lower().lstrip(".")
+    return set(KINDS.get(ext, ()))
+
+
 def _name_terms(path: str, *, is_file: bool) -> set[str]:
-    name = posixpath.basename(path)
-    t = terms(name)
-    ext = posixpath.splitext(name)[1].lower().lstrip(".")
-    if is_file and ext in _KIND:
-        t.add(_KIND[ext])
-    return t
+    t = terms(posixpath.basename(path))
+    return t | kind_words(path) if is_file else t
 
 
 @dataclass(frozen=True)
@@ -83,7 +89,7 @@ class _View:
     files: list[str]
     path_terms: dict[str, set[str]]  # a file's own words plus its folders'
     weight: dict[str, float]  # idf over entry names
-    rarest: float  # the weight of a word only one name carries
+    rarest: float  # the weight of a word no name carries: above any word in the tree
 
     @staticmethod
     def of(state: TreeState) -> _View:
@@ -103,7 +109,7 @@ class _View:
         df = Counter(t for ts in own.values() for t in ts)
         n = len(own) + 1
         weight = {t: math.log(n / c) + 0.1 for t, c in df.items()}
-        return _View(files, path_terms, weight, math.log(n) + 0.1)
+        return _View(files, path_terms, weight, math.log(n + 1) + 0.1)
 
 
 class LexicalFinder:
@@ -114,7 +120,8 @@ class LexicalFinder:
 
     def find(self, view: _View, query: str) -> list[str]:
         # A word no name in the tree carries counts as rare as can be: the tree has lost it.
-        want = {t: view.weight.get(t, view.rarest) for t in terms(query)}
+        # Sorted, so float sums don't depend on set order.
+        want = {t: view.weight.get(t, view.rarest) for t in sorted(terms(query))}
         total = sum(want.values())
         if not total:
             return []
@@ -122,7 +129,7 @@ class LexicalFinder:
             (sum(w for t, w in want.items() if t in view.path_terms[p]), p) for p in view.files
         ]
         best = max((s for s, _ in scored), default=0.0)
-        if best < MIN_SHARE * total:
+        if best < MIN_SHARE * total - 1e-9:
             return []
         return [p for s, p in scored if s >= best - 1e-9]
 

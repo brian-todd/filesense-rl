@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from filesense_rl.rewards.findability import LexicalFinder, findability, terms
+from filesense_rl.rewards.findability import LexicalFinder, _View, findability, terms
 from filesense_rl.rewards.grouping import clusters, must_move, pair_f1, stem
 from filesense_rl.rewards.verify import score, untouched
 from filesense_rl.schema import AnswerKey, DirState, FileState, RewardConfig, TreeSpec, TreeState
@@ -30,6 +30,19 @@ def test_clusters_climb_while_one_group() -> None:
     assert c["Trips/Oslo/b.jpg"] == "Trips/Oslo"  # Trips/ holds two groups: stop below it
     assert c["Downloads/x.zip"] == "Downloads"
     assert c["top.txt"] == ""  # never climbs into or past the home folder
+
+
+def test_loose_files_beside_an_event_stay_apart() -> None:
+    # The review case: a trip and a folder of loose files under one parent.
+    labels_: dict[str, str | None] = {"Docs/Lima/a": "lima", "Docs/Lima/b": "lima"}
+    labels_ |= dict.fromkeys((f"Docs/Misc/{i}" for i in range(20)), None)
+    c = clusters(labels_)
+    assert c["Docs/Lima/a"] == "Docs"
+    assert c["Docs/Misc/0"] == "Docs/Misc"
+    assert pair_f1(labels_, c) == 1.0
+    # A loose note inside the event's folder climbs with it.
+    deep = {"Trips/Lima/Photos/a": "lima", "Trips/Lima/note": None}
+    assert clusters(deep) == {"Trips/Lima/Photos/a": "Trips", "Trips/Lima/note": "Trips"}
 
 
 def test_pair_f1() -> None:
@@ -119,6 +132,20 @@ def test_lexical_finder_matches_whole_paths() -> None:
     assert find(st, "zebra") == []
     # Oslo is nowhere in the tree: a photo of another trip carries too little to count.
     assert find(st, "a photo from my 2024 trip to Oslo") == []
+
+
+def test_media_kinds_match_the_queries() -> None:
+    st = _state(["Lima/IMG_1.jpg", "Lima/Screenshot 1.png", "Lima/track01.mp3", "Lima/v.mp4"])
+    find = LexicalFinder()
+    assert find(st, "a photo from my 2023 trip to Lima") == ["Lima/IMG_1.jpg"]
+    assert find(st, "a screenshot from my 2023 trip to Lima") == ["Lima/Screenshot 1.png"]
+    assert find(st, "an audio track from my 2023 trip to Lima") == ["Lima/track01.mp3"]
+    assert find(st, "a video from my 2023 trip to Lima") == ["Lima/v.mp4"]
+
+
+def test_a_missing_word_weighs_more_than_any_word_in_the_tree() -> None:
+    view = _View.of(_state(["a/kyoto.pdf", "b/lima.pdf"]))
+    assert view.rarest > max(view.weight.values())
 
 
 def test_ties_split_the_credit() -> None:

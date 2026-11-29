@@ -10,8 +10,8 @@ The key is the hidden grouping (`GroupingPayload`):
 - **bundles:** RAW photos and their `.xmp` sidecars (one `bundle_id`).
 - **queries:** up to 10 findability probes in the owner's words, spread over the groups:
   a titled file by its title ("the hotel confirmation Kyoto, from my 2026 trip to
-  Kyoto"; its copies count too), or an untitled kind by its type ("a photo from my 2021
-  trip to Montreal"; any of them counts).
+  Kyoto"; its copies count too), or an untitled photo, screenshot, video, or audio track
+  by its kind ("a photo from my 2021 trip to Montreal"; any of them counts).
 
 A tree fits only if it has at least two groups and at least MIN_MUST_MOVE files out of
 place (`grouping.must_move`), so there is something to do. The instruction states the
@@ -24,6 +24,7 @@ import posixpath
 import random
 from collections import defaultdict
 
+from filesense_rl.rewards.findability import kind_words, terms
 from filesense_rl.rewards.grouping import clusters, must_move, pair_f1
 from filesense_rl.schema import AnswerKey, DocType, FileSpec, TreeSpec
 from filesense_rl.tasks.common import Built, Template, protected_paths
@@ -33,8 +34,14 @@ from filesense_rl.tasks.find import wanted
 MIN_GROUPS = 2
 MIN_MUST_MOVE = 2
 N_QUERIES = 10
-# Types a person wouldn't ask for by name.
-UNASKED = frozenset({DocType.CONFIG, DocType.LOG, DocType.SOURCE_CODE, DocType.INSTALLER})
+# Untitled files are asked for by kind, in the words their extension carries for the
+# finder (findability.KINDS); other untitled files get no query.
+BY_KIND = {
+    DocType.PHOTO: "a photo",
+    DocType.SCREENSHOT: "a screenshot",
+    DocType.VIDEO: "a video",
+    DocType.AUDIO_TRACK: "an audio track",
+}
 
 ASKS = (
     "Reorganize my home folder sensibly: put files that belong together (a trip, a tax "
@@ -69,9 +76,11 @@ def is_fixed(f: FileSpec, repos: set[str]) -> bool:
     return any(r == "" or f.path.startswith(r + "/") for r in repos)
 
 
-def _article(t: DocType) -> str:
-    name = t.value.replace("_", " ")
-    return f"{'an' if name[0] in 'aeiou' else 'a'} {name}"
+def _kind_ask(f: FileSpec) -> str | None:
+    ask = BY_KIND.get(f.hidden.doc_type)
+    if ask is None or not terms(ask) <= kind_words(f.path):
+        return None  # a photo saved as .png reads as a screenshot: don't ask for it
+    return ask
 
 
 def reorganize(spec: TreeSpec, rng: random.Random) -> Built | None:
@@ -106,8 +115,8 @@ def reorganize(spec: TreeSpec, rng: random.Random) -> Built | None:
             title = wanted(f)
             if title is not None:
                 asks[f"the {title}, from {name}"].append(f)
-            elif f.hidden.doc_type not in UNASKED:
-                asks[f"{_article(f.hidden.doc_type)} from {name}"].append(f)
+            elif (kind := _kind_ask(f)) is not None:
+                asks[f"{kind} from {name}"].append(f)
         options = sorted(asks.items())
         rng.shuffle(options)
         if options:

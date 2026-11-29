@@ -1,10 +1,12 @@
 """Family M: how well a reorganized tree keeps related files together.
 
-**Clusters.** A file's cluster is its folder, raised to the highest ancestor (below the
-home folder) whose subtree holds files of one group at most. So `Trips/Lima/Photos` and
-`Trips/Lima/Docs` are one cluster when `Trips/Lima` holds only the Lima trip, while
-`Trips/` with two trips under it is not. Only scored files (movable ones) count toward
-purity.
+**Clusters.** A grouped file's cluster is its folder, raised to the highest ancestor
+(below the home folder) whose subtree holds files of one group at most. So
+`Trips/Lima/Photos` and `Trips/Lima/Docs` are one cluster when `Trips/Lima` holds only
+the Lima trip, while `Trips/` with two trips under it is not. A file in no group climbs
+the same way only if its own folder holds grouped files: a loose note in `Trips/Lima/`
+is together with the trip, but loose files in `Docs/Misc/` are not together with the
+trip in `Docs/Lima/`. Only scored files (movable ones) count toward purity.
 
 **Pair F1.** Over every pair of scored files where at least one belongs to a group, a
 pair should share a cluster exactly when the two files share a group. Two files in no
@@ -33,9 +35,10 @@ def clusters(labels: Mapping[str, str | None]) -> dict[str, str]:
             for a in ancestors(path):
                 groups_under[a].add(g)
     out: dict[str, str] = {}
-    for path in labels:
+    for path, g in labels.items():
         c = posixpath.dirname(path)
-        while c:
+        climbs = g is not None or bool(groups_under.get(c))
+        while c and climbs:
             parent = posixpath.dirname(c)
             if not parent or len(groups_under[parent]) > 1:
                 break
