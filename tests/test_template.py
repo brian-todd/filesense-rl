@@ -26,9 +26,9 @@ def test_same_seed_same_tree() -> None:
 def test_pinned_output() -> None:
     # Bump GENERATOR_VERSION and update this hash whenever generator output changes on
     # purpose: published task sets name trees by hash.
-    assert GENERATOR_VERSION == "template-2"
+    assert GENERATOR_VERSION == "template-3"
     assert spec_hash(template_tree(0)) == (
-        "59d2368e81e0619d8f2fbd435df165d9e0f0ad7d7fd105998def036d98119703"
+        "9b11a61fe37befc0d90b9a5f96956b408f6e4fbe690b06d3868a0333850ef0ae"
     )
 
 
@@ -70,6 +70,8 @@ def test_duplicates_match_their_originals(trees: list[TreeSpec]) -> None:
             if f.hidden.duplicate_of is not None:
                 orig = files[f.hidden.duplicate_of]
                 assert f.size == orig.size
+                assert f.hidden.doc_type == orig.hidden.doc_type
+                assert f.hidden.sensitivity == orig.hidden.sensitivity
                 assert f.path.replace(" (1)", "", 1) == orig.path
                 seen += 1
     assert seen > 10

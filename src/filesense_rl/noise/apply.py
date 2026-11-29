@@ -41,6 +41,8 @@ SUGGESTS: dict[DocType, str] = {
     DocType.LETTER: "letter",
     DocType.PHOTO: "photo",
     DocType.BOARDING_PASS: "ticket",
+    DocType.CONTRACT: "contract",
+    DocType.ESSAY: "essay",
 }
 
 

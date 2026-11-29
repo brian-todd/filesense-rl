@@ -7,7 +7,7 @@ import pytest
 from filesense_rl.emit.life import GENERATOR_VERSION, PRESETS, life_tree
 from filesense_rl.env.docker import DockerSandbox
 from filesense_rl.fs import state_from_spec
-from filesense_rl.schema import TreeSpec, spec_hash
+from filesense_rl.schema import DocType, TreeSpec, spec_hash
 
 from .clues import DELETABLE, PROTECTED
 
@@ -28,12 +28,12 @@ def full() -> list[TreeSpec]:
 def test_pinned_output() -> None:
     # Bump GENERATOR_VERSION and update these whenever generator output changes on purpose.
     # Faker upgrades can change names too; uv.lock pins it.
-    assert GENERATOR_VERSION == "life-1"
+    assert GENERATOR_VERSION == "life-2"
     assert spec_hash(life_tree(0, SMALL)) == (
-        "712f57d6e3b3e7cf31fcf77a180c95816b6263d636cea4c00fb5bdaa85b6ca47"
+        "b5b14bcb47d19ad191105920617b392d0bb0eb6f7d00213d2b0cd62aed1f71dc"
     )
     assert spec_hash(life_tree(0, FULL)) == (
-        "7111ff1d81e473ff74dc59155b761e31f43f1cf9abc87c9f4ffb4fb71423c807"
+        "678612b90d01b5243598d9a1a170da5495952d9855da683efafb02f746a6cf05"
     )
 
 
@@ -90,6 +90,18 @@ def test_version_families_have_one_final(full: list[TreeSpec]) -> None:
             assert finals.count(True) == 1
             families += 1
     assert families > 0
+
+
+def test_specific_types_show_up(small: list[TreeSpec]) -> None:
+    seen = collections.Counter(f.hidden.doc_type for t in small for f in t.files)
+    for dt in (DocType.ESSAY, DocType.CONTRACT, DocType.MEDICAL_RECORD):
+        assert seen[dt] > 0, dt
+    for t in small:
+        for f in t.files:
+            if f.hidden.is_final is not None:
+                assert f.hidden.doc_type == DocType.ESSAY
+            if f.hidden.doc_type == DocType.MEDICAL_RECORD:
+                assert f.hidden.sensitivity == "medical"
 
 
 def test_bundles_stay_together(full: list[TreeSpec]) -> None:

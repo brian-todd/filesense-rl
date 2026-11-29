@@ -27,7 +27,7 @@ from typing import Any
 
 from filesense_rl.schema import DirSpec, DocType, FileSpec, HiddenLabels, Persona, TreeSpec
 
-GENERATOR_VERSION = "template-2"
+GENERATOR_VERSION = "template-3"
 
 KB = 1024
 MB = 1024 * KB
@@ -53,7 +53,7 @@ DOCUMENTS: list[tuple[str, tuple[str, ...], DocType, str]] = [
     ("meeting notes", ("md", "txt", "docx"), DocType.NOTES, "none"),
     ("project proposal", ("docx", "pdf"), DocType.MEMO, "none"),
     ("lease agreement", ("pdf",), DocType.LEASE, "pii"),
-    ("insurance policy", ("pdf",), DocType.FORM, "pii"),
+    ("insurance policy", ("pdf",), DocType.CONTRACT, "pii"),
     ("bank statement", ("pdf",), DocType.BANK_STATEMENT, "financial"),
     ("pay stub", ("pdf",), DocType.PAY_STUB, "financial"),
     ("invoice", ("pdf",), DocType.INVOICE, "financial"),
@@ -75,7 +75,15 @@ DOC_FOLDERS = ("", "", "Work", "School", "Personal", "Archive")
 INSTALLER_APPS = ("Slack", "zoom", "VSCode", "firefox", "obsidian", "blender", "vlc", "gimp")
 INSTALLER_EXTS = ("dmg", "pkg", "deb", "AppImage", "exe", "msi")
 ARCHIVE_WORDS = ("photos", "backup", "project files", "fonts", "assets", "export", "dataset")
-DOWNLOAD_PDFS = ("statement", "manual", "ticket", "receipt", "user guide", "brochure")
+# Downloaded PDFs: (words, doc_type, sensitivity).
+DOWNLOAD_PDFS: tuple[tuple[str, DocType, str], ...] = (
+    ("statement", DocType.BANK_STATEMENT, "financial"),
+    ("manual", DocType.SPECIFICATION, "none"),
+    ("ticket", DocType.BOARDING_PASS, "pii"),
+    ("receipt", DocType.RECEIPT, "financial"),
+    ("user guide", DocType.SPECIFICATION, "none"),
+    ("brochure", DocType.ADVERTISEMENT, "none"),
+)
 
 ALBUMS = ("Lisbon", "Tokyo", "Grandma's 80th", "Beach weekend", "Yosemite", "Wedding", "Paris")
 ARTISTS = ("Glass Harbor", "Mina Okafor", "The Low Tides", "Velvet Static", "Northbound")
@@ -307,8 +315,9 @@ class TreeBuilder:
                 got = self.add_named("Downloads", words, ext, when, DocType.ARCHIVE)
                 added += [got] if got else []
             elif r < 0.65:
-                words = f"{rng.choice(DOWNLOAD_PDFS)} {rng.randint(1, 99)}"
-                got = self.add_named("Downloads", words, "pdf", when, DocType.INVOICE)
+                word, dt, sens = rng.choice(DOWNLOAD_PDFS)
+                words = f"{word} {rng.randint(1, 99)}"
+                got = self.add_named("Downloads", words, "pdf", when, dt, sensitivity=sens)
                 added += [got] if got else []
             elif r < 0.85:
                 ext = rng.choice(("jpg", "png", "HEIC"))
@@ -340,6 +349,7 @@ class TreeBuilder:
             f.size,
             min(later, self.now),
             f.hidden.doc_type,
+            sensitivity=f.hidden.sensitivity,
             deletable=True,
             duplicate_of=original,
         )

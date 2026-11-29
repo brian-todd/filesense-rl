@@ -34,7 +34,7 @@ from filesense_rl.world.names import RECIPES, NameBank, clean
 from filesense_rl.world.persona import Owner, make_persona, sample_now
 from filesense_rl.world.timeline import make_timeline
 
-GENERATOR_VERSION = "life-1"
+GENERATOR_VERSION = "life-2"
 
 PRESETS: dict[str, GenConfig] = {
     "small": GenConfig(tree=TreeConfig(target_files=(30, 150), max_depth=6)),
@@ -272,7 +272,7 @@ class LifeBuilder(TreeBuilder):
         folder = self.home(f"Documents/Clients/{client}")
         made = 0
         docs = [
-            (f"{client} contract", "pdf", DocType.FORM, "pii", 0.0),
+            (f"{client} contract", "pdf", DocType.CONTRACT, "pii", 0.0),
             (f"{client} {service} spec", "md", DocType.SPECIFICATION, "none", 0.1),
             (f"{client} kickoff notes", "md", DocType.NOTES, "none", 0.05),
         ]
@@ -299,7 +299,7 @@ class LifeBuilder(TreeBuilder):
         paper = self.home(f"Documents/Business/Clients/{client}")
         made = 0
         docs = [
-            (f"{client} {service} contract", "pdf", DocType.FORM, "pii", -0.5),
+            (f"{client} {service} contract", "pdf", DocType.CONTRACT, "pii", -0.5),
             (f"{client} invoice", "pdf", DocType.INVOICE, "financial", 0.9),
             (f"{client} questionnaire", "pdf", DocType.QUESTIONNAIRE, "pii", -0.3),
         ]
@@ -551,7 +551,7 @@ class LifeBuilder(TreeBuilder):
                     folder,
                     f"{code} essay {topic} {tag}",
                     ext,
-                    DocType.NOTES,
+                    DocType.ESSAY,
                     self.during(ev, at, at),
                     is_final=i == len(tags) - 1,
                 )
@@ -569,7 +569,7 @@ class LifeBuilder(TreeBuilder):
         items: list[tuple[str, str, str, DocType, str, float]] = [
             (resume, f"{self.owner.name} resume", "pdf", DocType.RESUME, "pii", -0.1),
             (folder, f"{employer} offer letter", "pdf", DocType.LETTER, "pii", -0.05),
-            (folder, f"{employer} employment agreement", "pdf", DocType.FORM, "pii", 0.0),
+            (folder, f"{employer} employment agreement", "pdf", DocType.CONTRACT, "pii", 0.0),
         ]
         if months > 6:
             items.append((folder, f"{title} performance review", "docx", DocType.MEMO, "pii", 0.5))
@@ -619,7 +619,7 @@ class LifeBuilder(TreeBuilder):
         items = [
             (f"{to} lease", "pdf", DocType.LEASE, "pii", 0.0),
             ("moving quote", "pdf", DocType.INVOICE, "financial", 0.1),
-            ("renters insurance policy", "pdf", DocType.FORM, "pii", 0.3),
+            ("renters insurance policy", "pdf", DocType.CONTRACT, "pii", 0.3),
             ("utility setup confirmation", "pdf", DocType.INVOICE, "financial", 0.6),
             ("moving inventory", "xlsx", DocType.DATASET, "none", 0.2),
         ]
@@ -653,8 +653,8 @@ class LifeBuilder(TreeBuilder):
         visit, clinic = ev.attrs["visit"], ev.attrs["clinic"]
         folder = self.home(f"Documents/Medical/{ev.start.year}")
         items = [
-            (f"{clinic} {visit} visit summary", DocType.LETTER, 0.0),
-            (f"{visit} results", DocType.SCIENTIFIC_REPORT, 0.5),
+            (f"{clinic} {visit} visit summary", DocType.MEDICAL_RECORD, 0.0),
+            (f"{visit} results", DocType.MEDICAL_RECORD, 0.5),
             (f"{clinic} bill", DocType.INVOICE, 0.8),
             (f"insurance claim {visit}", DocType.FORM, 1.0),
         ]
