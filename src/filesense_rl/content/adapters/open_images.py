@@ -28,7 +28,7 @@ from PIL import Image
 
 REPO = "Fhrozen/openimages-narratives-v2"
 REVISION = "e4eff2b2d518549dd3236a62f568323f2129242a"
-FILES = tuple(f"data/train_0-{i:05d}-of-00100.parquet" for i in range(3))
+FILES = tuple(f"data/train_0-{i:05d}-of-00100.parquet" for i in range(10))
 CAP = 400  # photos kept per scene
 THUMB = 448  # longest side, pixels
 # Scenes, rarest first: a caption takes the first scene its opening sentences match.

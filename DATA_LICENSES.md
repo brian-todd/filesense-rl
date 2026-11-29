@@ -18,7 +18,7 @@ content.
   Flickr photos listed as CC BY 2.0; Open Images annotations are CC BY 4.0. The captions in
   this dataset are model-generated.
 - **Citation:** Kuznetsova et al., "The Open Images Dataset V4," IJCV 2020.
-- **How we use it:** `filesense content fetch photos` downloads a few parquet files, keeps
+- **How we use it:** `filesense content fetch photos` downloads 10 parquet files, keeps
   photos whose captions match a scene (wedding, party, beach, mountain, room, food, city,
   group) as 448 px JPEG thumbnails, and stores each photo's caption opening, author, and
   original URL for attribution. Trees store only `open_images` pointers (`scene:k`);

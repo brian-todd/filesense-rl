@@ -244,7 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
             f.add_argument(
                 "--files",
                 type=_count,
-                help="how many parquet files to read (default 3, ~494 MB each)",
+                help="how many parquet files to read (default 10, ~494 MB each)",
             )
             f.add_argument(
                 "--root",
