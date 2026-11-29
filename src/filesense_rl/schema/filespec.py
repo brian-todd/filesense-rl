@@ -27,7 +27,7 @@ def _aware_utc(v: datetime) -> datetime:
 
 
 class ContentPointer(SpecModel):
-    source: Literal["rvl_cdip", "cord", "pdfa", "vist", "yfcc", "stack_v2", "fma", "synthetic"]
+    source: Literal["open_images", "cord", "pdfa", "yfcc", "stack_v2", "fma", "synthetic"]
     key: str  # row index / id within the source
     render: Literal["text", "image", "both"] = "text"
     # What the content says that the spec doesn't otherwise record (owner, account,

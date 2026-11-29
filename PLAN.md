@@ -57,7 +57,7 @@ filesense-rl/
 │   ├── noise/               # duplicates, (1) copies, hashed names, mtime damage
 │   ├── stats/               # size / depth / files-per-dir distributions
 │   ├── content/
-│   │   ├── adapters/        # cord, pdfa, vist, yfcc, stack_v2, fma (real sources)
+│   │   ├── adapters/        # open_images, cord, pdfa, yfcc, stack_v2, fma (real sources)
 │   │   └── resolve.py       # ContentPointer -> bytes or text, lazy + cached
 │   ├── fs/                  # materialize spec -> disk; snapshot disk -> state
 │   ├── env/                 # sandbox runner, tool API, read_mode enforcement
@@ -104,7 +104,7 @@ class Event(SpecModel):
     attrs: dict[str, str]            # location, employer, client, course code ...
 
 class ContentPointer(SpecModel):
-    source: Literal["rvl_cdip", "cord", "pdfa", "vist", "yfcc", "stack_v2", "fma", "synthetic"]
+    source: Literal["open_images", "cord", "pdfa", "yfcc", "stack_v2", "fma", "synthetic"]
     key: str                         # row index / id within the source
     render: Literal["text", "image", "both"] = "text"
     facts: dict[str, str] = {}       # owner, account, artist ...: what content must agree with
@@ -269,7 +269,7 @@ tree:
 
 content:
   bind: lazy                      # pointers only until a peek
-  sources: [cord, pdfa, vist, yfcc, stack_v2, fma]   # plus synthetic, always
+  sources: [open_images, cord, pdfa, yfcc, stack_v2, fma]   # plus synthetic, always
   cache_dir: /data/projects/filesense-rl/cache/content
 
 env:
@@ -348,8 +348,10 @@ Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL 
      - **Synthetic content** (`content/synthetic.py`): a renderer per previewable type (33 of 38), from facts, the file's event, and the tree seed, never from path, size, or timestamps. Content shows what a real file would (issuer, dates, a draft's TODOs, a photo's camera and time taken) and never the hidden labels; tests check both.
      - **peek** (`content/resolve.py`, `content/thumbnail.py`): resolution is lazy. With `peek_render: image`, documents come back as a 448x580 PNG page in a `ThumbStore` (named by SHA-256, written on first peek) and `StepResult.image` carries the hash; photos, video, and tracks stay text until a real source draws them.
    - **5b, real sources** *(researched 2026-11-29; not started)*:
-     - **RVL-CDIP: dropped** (decided 2026-11-29). Its pages are real tobacco-litigation records whose personal data is only partly redacted (even in `stefan-hf/rvlcdip-redact`, the lightest copy with OCR), which conflicts with "synthetic PII only"; they also look decades old and can't agree with file names. The 16 RVL-CDIP types keep synthetic content. The `rvl_cdip` value stays in `ContentPointer.source` until a schema change removes it.
-     - **Photos:** VIST states no license and ships as 13–35 GB tarballs. Best fit: Open Images V7 (Flickr user photos, CC BY 2.0; its labels cover weddings, birthdays, beaches, hiking, food, apartments) via `Fhrozen/openimages-narratives-v2` (parquet with images, ~500 MB shards, VLM captions). Runner-up: COCO 2017 val (5k images, human captions, under 1 GB).
+     - **RVL-CDIP: dropped** (decided 2026-11-29). Its pages are real tobacco-litigation records whose personal data is only partly redacted (even in `stefan-hf/rvlcdip-redact`, the lightest copy with OCR), which conflicts with "synthetic PII only"; they also look decades old and can't agree with file names. The 16 RVL-CDIP types keep synthetic content.
+     - **Photos: Open Images V7, not VIST** (decided 2026-11-29). VIST states no license and ships as 13–35 GB tarballs. `Fhrozen/openimages-narratives-v2` (Apache-2.0 repo; Flickr photos under CC BY 2.0; not gated) has 1,000 parquet files of ~494 MB, ~1,600 photos each, with long VLM captions; pin a commit. Per file, captions match about 40 beach, 90 street, 85 food, 50 mountain, 30 room, 17 cake/party, and 8 wedding photos.
+       - `filesense content fetch photos` downloads 3 files (~1.5 GB) one at a time into `/data/projects/filesense-rl/cache/content/open_images/`, keeps category-matched thumbnails plus an index (ImageId, first caption sentences, author, URL for CC BY attribution), and deletes each file before the next: ~50 MB kept. Reads parquet with `pyarrow`; downloads with `huggingface_hub`.
+       - Photo pointers become `open_images` with key `category:k`; the generator picks the category from the event, offline. Peek shows the camera and time taken from facts plus the real caption, or the thumbnail. Before a fetch, photos fall back to synthetic text.
      - **CORD** (receipts) and **FMA** (track tags) as planned.
 6. **Content inference tasks.** Classify, link to event, pick the final version, flag sensitive files, find a document, explain a folder. Probability outputs scored with Brier.
    - *Done when:* an oracle that reads hidden labels scores \~1.0; a metadata heuristic baseline's score is recorded; tasks the generator marks as truly ambiguous are flagged in the answer key.
@@ -403,7 +405,7 @@ Each adapter turns a `ContentPointer` into bytes or a text rendering, and can sa
 | ~~[RVL-CDIP](https://huggingface.co/datasets/aharley/rvl_cdip)~~ | `aharley/rvl_cdip` | Dropped: real records with partly redacted personal data (Phase 5b) | n/a | Its 16 classes remain the core of the DocType taxonomy |
 | [CORD v2](https://huggingface.co/datasets/naver-clova-ix/cord-v2) | `naver-clova-ix/cord-v2` | Receipts | Line items and total from its ground truth | CC-BY-4.0; Indonesian receipts, small |
 | [PDFA](https://huggingface.co/datasets/pixparse/pdfa-eng-wds) | `pixparse/pdfa-eng-wds` | Modern PDFs | First N extracted lines | Custom license; \~1.5 TB, so stream a few shards |
-| [VIST](https://visionandlanguage.net/VIST/) | Original release (no main Hub mirror found) | Event photo albums: trips, birthdays, graduations | Per-image captions | Flickr CC images; fetch images from the original source |
+| [Open Images V7](https://storage.googleapis.com/openimages/web/factsfigures_v7.html) | `Fhrozen/openimages-narratives-v2` | Event-like personal photos (trips, food, parties, hikes, rooms) | First caption sentences; thumbnail | Photos CC BY 2.0 (keep author + URL), annotations CC BY 4.0; replaces VIST (no stated license) |
 | [YFCC15M](https://huggingface.co/datasets/mehdidc/yfcc15m) | `mehdidc/yfcc15m` | Camera models, timestamps, geo distributions | n/a (metadata only) | Per-photo CC licenses |
 | [The Stack v2](https://huggingface.co/datasets/bigcode/the-stack-v2) | `bigcode/the-stack-v2-train-smol-ids` | Real code-project folder layouts | File path list only | Gated: accept terms; Hub has ids + paths, contents live in Software Heritage |
 | [FMA](https://github.com/mdeff/fma) | `fma_metadata.zip` (+ Hub mirrors) | Music libraries | Artist, album, title, genre | Metadata CC BY 4.0; audio licensed per track |
