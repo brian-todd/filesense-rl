@@ -9,7 +9,9 @@ scores are printed for PLAN.md); ambiguous keys are flagged; and peeking settles
 G and I tasks it should. Phase 7 acceptance: on 1,000 family M tasks the oracle
 organization beats flatten and random on every task, and the hack suite (one giant
 folder, delete everything, rename all, moving what must stay) scores below the no-op;
-sandbox episodes agree with the simulated plans. Slow (a few minutes of sandbox time), so
+sandbox episodes agree with the simulated plans. Phase 8 acceptance: an SFT build yields
+at least 10,000 deduplicated examples that pass the verifiers and the leak check (the
+planted-leak tests are in tests/test_leak.py). Slow (a few minutes of sandbox time), so
 it is left out of the default run and CI; run it with `uv run pytest -m slow`. These
 tests gate a phase, so without Docker they fail instead of skipping."""
 
@@ -29,7 +31,12 @@ from filesense_rl.env.agent import Answer, Policy, ToolCall, run_agents
 from filesense_rl.env.docker import DockerSandbox
 from filesense_rl.env.episode import Episode, run_many
 from filesense_rl.env.tools import ToolEnv
+from filesense_rl.render.leak import leaks as leak_check
 from filesense_rl.render.listing import shell_escape
+from filesense_rl.render.sft import build as sft_build
+from filesense_rl.render.sft import image_texts
+from filesense_rl.render.sft import load as sft_load
+from filesense_rl.render.sft import save as sft_save
 from filesense_rl.rewards.verify import Score
 from filesense_rl.rewards.verify import score as verify_score
 from filesense_rl.schema import (
@@ -41,6 +48,7 @@ from filesense_rl.schema import (
     spec_hash,
 )
 from filesense_rl.solvers.baselines import SOLVERS, score_records
+from filesense_rl.solvers.grounded import VOCAB
 from filesense_rl.solvers.organize import (
     PLANS,
     Plan,
@@ -440,3 +448,48 @@ def test_organize_episodes_match_the_simulation(
     assert all(a is not None and b is not None and a.reward < b.reward
                for a, b in zip(renames, noops, strict=True))  # fmt: skip
     assert all(len(movable(r)) > 0 for r in sample)
+
+
+# ------------------------------------------------------------ Phase 8 --
+
+N_SFT_LIFE = 9_100  # A-M on life trees
+N_SFT_TEMPLATE = 1_800  # A-F on template trees
+SFT_TARGET = 10_000
+
+
+def test_sft_build_yields_10000_clean_examples(
+    photo_root: Path, tmp_path_factory: pytest.TempPathFactory, sandbox_image: str
+) -> None:
+    records = [
+        *generate(2032, N_SFT_LIFE, trees="life-small"),
+        *generate(2033, N_SFT_TEMPLATE, trees="template"),
+    ]
+    resolver = Content(photo_root)
+    thumbs = ThumbStore(tmp_path_factory.mktemp("thumbs"))
+    examples, report = sft_build(
+        records, resolver=resolver, thumbs=thumbs, workers=8, image=sandbox_image
+    )
+    by_id = {r.task.id: r for r in records}
+    print(f"\n{'family':<8}{'tasks':>7}{'kept':>7}{'score':>8}{'turns':>7}{'images':>8}  dropped")
+    for fam in sorted(report.tasks):
+        mine = [e for e in examples if e.family == fam]
+        drops = {why: n for (f, why), n in report.dropped.items() if f == fam}
+        mean = sum(e.score for e in mine) / len(mine)
+        turns = sum(sum(m.role == "assistant" for m in e.messages) for e in mine) / len(mine)
+        imgs = sum(bool(e.images) for e in mine)
+        print(
+            f"{fam:<8}{report.tasks[fam]:>7}{len(mine):>7}{mean:>8.3f}{turns:>7.1f}{imgs:>8}"
+            f"  {drops}"
+        )
+    print(f"examples {len(examples)}, sources {collections.Counter(e.source for e in examples)}")
+    assert len(examples) >= SFT_TARGET
+    assert len({e.id for e in examples}) == len(examples)
+    for fam, n in report.tasks.items():
+        assert report.kept[fam] >= 0.9 * n, (fam, report.kept[fam], n)
+    for e in examples:  # the build filtered these; check again from the saved form
+        r = by_id[e.task_id]
+        vocab = VOCAB if e.tools else ()
+        assert leak_check(e, r.spec, vocab, image_texts(e, r.spec, resolver)) == [], e.task_id
+    out = tmp_path_factory.mktemp("sft") / "set"
+    sft_save(examples, out, report.as_dict())
+    assert sft_load(out) == examples
