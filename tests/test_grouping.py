@@ -89,15 +89,16 @@ def _state(paths: list[str]) -> TreeState:
 
 def test_terms() -> None:
     assert terms("The boarding pass from my 2021 trip to Montreal") == {
-        "boarding", "pass", "2021", "trip", "montreal"
+        "boarding", "pass", "2021", "montreal"
     }  # fmt: skip
-    assert {"2021", "trip"} <= terms("Trips/20210707_131952.jpg")
+    assert {"2021", "lima"} <= terms("Lima/20210707_131952.jpg")
+    assert terms("Taxes boxes classes") == {"tax", "box", "class"}
     assert "2024" in terms("IMG-20241210-WA8588.jpg")
     assert "studies" not in terms("studies")
     assert "study" in terms("studies")
 
 
-def test_lexical_finder_follows_folder_names() -> None:
+def test_lexical_finder_matches_whole_paths() -> None:
     st = _state(
         [
             "Desktop/todo.md",
@@ -106,21 +107,24 @@ def test_lexical_finder_follows_folder_names() -> None:
             "Trips/2021 Montreal/boarding pass return.pdf",
             "Trips/2021 Montreal/20210707_131952.jpg",
             "Trips/2023 Lima/20230301_101010.jpg",
+            "Trips/2023 Lima/20230302_101010.jpg",
         ]
     )
     find = LexicalFinder()
-    q = "the boarding pass from my 2021 trip to Montreal"
-    assert find(st, q) == "Trips/2021 Montreal/boarding pass return.pdf"
-    assert find(st, "a photo from my 2023 trip to Lima") == "Trips/2023 Lima/20230301_101010.jpg"
-    assert find(st, "my 2023 taxes W-2") == "Documents/Taxes/2023/W-2 2023.pdf"
-    assert find(st, "zebra") is None
+    q = "the boarding pass, from my 2021 trip to Montreal"
+    assert find(st, q) == ["Trips/2021 Montreal/boarding pass return.pdf"]
+    lima = ["Trips/2023 Lima/20230301_101010.jpg", "Trips/2023 Lima/20230302_101010.jpg"]
+    assert find(st, "a photo from my 2023 trip to Lima") == lima  # a tie: both
+    assert find(st, "my 2023 taxes W-2") == ["Documents/Taxes/2023/W-2 2023.pdf"]
+    assert find(st, "zebra") == []
+    # Oslo is nowhere in the tree: a photo of another trip carries too little to count.
+    assert find(st, "a photo from my 2024 trip to Oslo") == []
 
 
-def test_lexical_finder_gives_up_after_six_listings() -> None:
-    # The only match sits in the 8th folder the walk would list (nothing else matches).
-    deep = [f"d{i}/x.txt" for i in range(7)] + ["d7/montreal.pdf"]
-    assert LexicalFinder()(_state(deep), "montreal") is None
-    assert LexicalFinder(max_steps=9)(_state(deep), "montreal") == "d7/montreal.pdf"
+def test_ties_split_the_credit() -> None:
+    st = _state(["Lima/a.jpg", "Lima/b.jpg", "Oslo/c.jpg"])
+    assert findability(st, [("a photo from Lima", {"Lima/a.jpg"})]) == 0.5
+    assert findability(st, [("a photo from Lima", {"Lima/a.jpg", "Lima/b.jpg"})]) == 1.0
 
 
 def test_findability_skips_hidden_entries_and_counts_targets() -> None:
@@ -267,6 +271,6 @@ def test_findability_weight_from_config() -> None:
     out = organized().outcome()
     only_f1 = score(spec(), key(), out, RewardConfig(findability_weight=0.0))
     assert only_f1.task_score == pytest.approx(only_f1.details["pair_f1"])
-    nothing_found = score(spec(), key(), out, finder=lambda state, q: None)
+    nothing_found = score(spec(), key(), out, finder=lambda state, q: [])
     assert nothing_found.details["findability"] == 0.0
     assert nothing_found.task_score == pytest.approx(1 - W)
