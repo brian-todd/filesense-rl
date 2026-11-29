@@ -20,8 +20,10 @@ from filesense_rl.tasks.build import CONTENT, TaskRecord, generate
 from filesense_rl.tasks.classify import BY_EXTENSION, N_OPTIONS
 from filesense_rl.tasks.common import basename, extension
 from filesense_rl.tasks.evidence import (
+    READ_BUDGET,
     contains,
     describe,
+    link,
     renamed,
     tied,
     user_files,
@@ -73,8 +75,8 @@ def test_link_answers_are_the_events_files() -> None:
         (ev,) = [e for e in r.spec.events if describe(e) in r.task.instruction]
         want = sorted(f.path for f in user_files(r.spec) if f.hidden.event_id == ev.id)
         assert p.answer == want
-        untied = [a for a in p.answer if not tied(r.spec, by_path(r.spec)[a], ev)]
-        assert r.key.ambiguous == bool(untied)
+        links = [link(r.spec, by_path(r.spec)[a], ev) for a in p.answer]
+        assert r.key.ambiguous == (None in links or links.count("content") > READ_BUDGET)
 
 
 def test_tied_sees_paths_dates_and_content() -> None:
@@ -91,6 +93,11 @@ def test_tied_sees_paths_dates_and_content() -> None:
     assert tied(spec, file("Downloads/lima-notes.txt", 1, mtime=far), ev)
     assert tied(spec, file("Downloads/a1b2c3.bin", 1, mtime=during), ev)
     assert not tied(spec, file("Downloads/a1b2c3.bin", 1, mtime=far), ev)
+    # A date inside a years-long event says nothing.
+    hobby = Event(id="ev2", type="hobby", start=date(2021, 1, 1), end=date(2024, 5, 1),
+                  attrs={"hobby": "running"})  # fmt: skip
+    assert not tied(spec, file("Downloads/a1b2c3.bin", 1, mtime=during), hobby)
+    assert link(spec, file("Downloads/morning running.gpx", 1, mtime=during), hobby) == "path"
     # A trip photo renamed and re-dated still shows when it was taken.
     for r in recs("H"):
         events = {e.id: e for e in r.spec.events}

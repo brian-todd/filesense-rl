@@ -39,7 +39,7 @@ from filesense_rl.schema import (
 from filesense_rl.solvers.baselines import SOLVERS, score_records
 from filesense_rl.stats import shape as shapes
 from filesense_rl.tasks.build import CONTENT, METADATA, TaskRecord, generate
-from filesense_rl.tasks.evidence import tied
+from filesense_rl.tasks.evidence import READ_BUDGET, link
 
 from .clues import DELETABLE, PROTECTED
 from .content_checks import LEAKS, TELLTALE
@@ -294,8 +294,8 @@ def test_ambiguous_keys_are_flagged(content_tasks: list[TaskRecord]) -> None:
             payload = r.key.typed_payload()
             assert isinstance(payload, AnswerPayload)
             ev = events[files[payload.answer[0]].hidden.event_id or ""]
-            untied = [a for a in payload.answer if not tied(r.spec, files[a], ev)]
-            assert r.key.ambiguous == bool(untied)
+            links = [link(r.spec, files[a], ev) for a in payload.answer]
+            assert r.key.ambiguous == (None in links or links.count("content") > READ_BUDGET)
 
 
 def _classify_by_peeking(r: TaskRecord) -> Policy:

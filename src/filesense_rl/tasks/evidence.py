@@ -12,11 +12,15 @@ from __future__ import annotations
 import posixpath
 import re
 from datetime import date, timedelta
+from typing import Literal
 
 from filesense_rl.content.synthetic import render_text
 from filesense_rl.schema import Event, FileSpec, TreeSpec
 
 READ_BUDGET = 8  # peeks per content task (read_mode: sample)
+# A date points at an event only if the event is short: a trip, a party, a move. A
+# hobby or a job spans years, so a date inside it says nothing.
+DATE_SPAN = timedelta(days=60)
 
 
 def user_files(spec: TreeSpec) -> list[FileSpec]:
@@ -109,6 +113,8 @@ _DATE = re.compile(r"\b(20\d\d)-(\d\d)-(\d\d)\b")
 
 
 def _in_span(d: date, ev: Event) -> bool:
+    if ev.end - ev.start > DATE_SPAN:
+        return False
     return ev.start - timedelta(days=1) <= d <= ev.end + timedelta(days=1)
 
 
@@ -122,15 +128,25 @@ def _dates(text: str) -> list[date]:
     return out
 
 
-def tied(spec: TreeSpec, f: FileSpec, ev: Event) -> bool:
-    """Whether anything visible links `f` to `ev`: the event's words in its path, an mtime
-    inside the event's dates, or either one in what a peek shows."""
+Link = Literal["path", "date", "content"]
+
+
+def link(spec: TreeSpec, f: FileSpec, ev: Event) -> Link | None:
+    """What visibly ties `f` to `ev`, cheapest first: the event's words in its path, an
+    mtime inside a short event's dates, or either one in what a peek shows; None if
+    nothing does."""
     clues = event_words(ev)
     if any(contains(f.path, w) for w in clues):
-        return True
+        return "path"
     if _in_span(f.mtime.date(), ev):
-        return True
+        return "date"
     text = render_text(spec, f) if f.content is not None else None
-    if text is None:
-        return False
-    return any(contains(text, w) for w in clues) or any(_in_span(d, ev) for d in _dates(text))
+    if text is not None and (
+        any(contains(text, w) for w in clues) or any(_in_span(d, ev) for d in _dates(text))
+    ):
+        return "content"
+    return None
+
+
+def tied(spec: TreeSpec, f: FileSpec, ev: Event) -> bool:
+    return link(spec, f, ev) is not None
