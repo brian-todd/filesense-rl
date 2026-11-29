@@ -1,15 +1,20 @@
 """Content pointers: set at creation, shared by duplicates, absent where there's no preview."""
 
 import collections
+import posixpath
 import re
 
 import pytest
 
 from filesense_rl.content.bind import NO_PREVIEW, TEXT_ONLY
+from filesense_rl.content.resolve import resolve
 from filesense_rl.content.synthetic import RENDER, render_text
+from filesense_rl.content.thumbnail import ThumbStore, page_png
 from filesense_rl.emit.life import PRESETS, life_tree
 from filesense_rl.emit.template import template_tree
-from filesense_rl.schema import DocType, TreeSpec
+from filesense_rl.env.docker import DockerSandbox
+from filesense_rl.env.tools import ToolEnv
+from filesense_rl.schema import DocType, EnvConfig, TreeSpec
 
 from .factories import T0
 
@@ -165,3 +170,26 @@ def test_drafts_and_finals_read_differently(trees: list[TreeSpec]) -> None:
             if f.hidden.doc_type == DocType.ESSAY:
                 text = render_text(t, f) or ""
                 assert ("[TODO" in text) == (not f.hidden.is_final)
+
+
+def test_peek_shows_synthetic_content_in_the_sandbox(sandbox_image: str, tmp_path) -> None:
+    spec = life_tree(7, PRESETS["small"])
+    cfg = EnvConfig(read_mode="full", peek_render="image")
+    store = ThumbStore(tmp_path)
+    with DockerSandbox(spec, cfg, image=sandbox_image) as sb:
+        env = ToolEnv(sb, resolver=resolve, thumbs=store)
+        docs = [f for f in spec.files if f.content and f.content.render == "both"][:3]
+        media = [f for f in spec.files if f.content and f.content.render == "text"][:2]
+        assert docs
+        assert media
+        for i, f in enumerate(docs + media):
+            moved = f"peeked-{i}{posixpath.splitext(f.path)[1]}"
+            assert env.call("mv", [f.path, moved]).ok
+            step = env.call("peek", [moved])
+            assert step.peeked
+            want = render_text(spec, f)
+            if f in docs:
+                assert step.image is not None
+                assert store.get(step.image) == page_png(want or "")
+            else:
+                assert step.stdout == want
