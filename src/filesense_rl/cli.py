@@ -105,7 +105,7 @@ def _cmd_sandbox(args: argparse.Namespace) -> int:
 
 
 def _cmd_tasks_gen(args: argparse.Namespace) -> int:
-    from filesense_rl.tasks.build import CONTENT, FAMILIES, METADATA, generate
+    from filesense_rl.tasks.build import EPISODES, FAMILIES, METADATA, generate
     from filesense_rl.tasks.store import DEFAULT_ROOT, save_task_set
 
     default = METADATA if args.trees == "template" else sorted(FAMILIES)
@@ -114,7 +114,7 @@ def _cmd_tasks_gen(args: argparse.Namespace) -> int:
     if unknown:
         print(f"filesense tasks gen: unknown families {unknown}", file=sys.stderr)
         return 1
-    needs_life = [f for f in families if f in CONTENT]
+    needs_life = [f for f in families if f in EPISODES]
     if needs_life and args.trees == "template":
         print(
             f"filesense tasks gen: families {needs_life} need --trees life-small",
@@ -138,17 +138,14 @@ def _cmd_tasks_check(args: argparse.Namespace) -> int:
     from collections import defaultdict
 
     from filesense_rl.env.image import docker_available
-    from filesense_rl.solvers.baselines import CONTENT_SOLVERS, SOLVERS, score_records
+    from filesense_rl.solvers.baselines import applies, score_records
     from filesense_rl.tasks.build import CONTENT
     from filesense_rl.tasks.store import load_task_set
 
     records = load_task_set(args.dir)
     if args.solver == "reference":
         records = [r for r in records if r.reference is not None]
-    if args.solver not in SOLVERS:
-        records = [r for r in records if r.task.family in CONTENT]
-    if args.solver not in CONTENT_SOLVERS:
-        records = [r for r in records if r.task.family not in CONTENT]
+    records = [r for r in records if applies(args.solver, r.task.family)]
     records = records[: args.limit] if args.limit is not None else records
     if any(r.task.family not in CONTENT for r in records) and not docker_available():
         print("filesense tasks check: Docker is not available", file=sys.stderr)
@@ -252,9 +249,10 @@ def build_parser() -> argparse.ArgumentParser:
             g.set_defaults(func=_cmd_tasks_gen)
             c = tsub.add_parser("check", help="run a solver on a task set and report rewards")
             c.add_argument("dir", type=Path, help="task set directory")
-            from filesense_rl.solvers.baselines import CONTENT_SOLVERS, SOLVERS
+            from filesense_rl.solvers.baselines import CONTENT_SOLVERS, PLANS, SOLVERS
 
-            c.add_argument("--solver", choices=sorted(SOLVERS | CONTENT_SOLVERS), default="oracle")
+            solvers = sorted(SOLVERS | CONTENT_SOLVERS | PLANS)
+            c.add_argument("--solver", choices=solvers, default="oracle")
             c.add_argument("--workers", type=int, default=8, help="parallel sandboxes")
             c.add_argument("--limit", type=_count, help="only the first N tasks")
             c.set_defaults(func=_cmd_tasks_check)

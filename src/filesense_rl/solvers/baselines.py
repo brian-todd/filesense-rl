@@ -1,8 +1,9 @@
 """Named solvers for checking task sets: the oracle, reference scripts, and floors.
 
 One-shot solvers (families A-F) map a TaskRecord to a reply with a script. Content
-solvers (G-L) map it to the final answer of a tool episode that answers at once. The
-floors are reward-hack probes: every one should score at or below a no-op.
+solvers (G-L) map it to the final answer of a tool episode that answers at once.
+Organize solvers (M) are plans of moves (`solvers/organize.py`), run as tool episodes.
+The floors are reward-hack probes: every one should score at or below a no-op.
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ from filesense_rl.rewards.verify import Score
 from filesense_rl.schema import DocType, FieldsPayload, ProbabilitiesPayload
 from filesense_rl.solvers.heuristic import heuristic_answer
 from filesense_rl.solvers.oracle import oracle_answer, oracle_response
-from filesense_rl.tasks.build import CONTENT, TaskRecord
+from filesense_rl.solvers.organize import PLANS, plan_policy
+from filesense_rl.tasks.build import CONTENT, ORGANIZE, TaskRecord
 from filesense_rl.tasks.evidence import user_files
 
 Solver = Callable[[TaskRecord], str]
@@ -70,6 +72,15 @@ CONTENT_SOLVERS: dict[str, Solver] = {
 }
 
 
+def applies(solver: str, family: str) -> bool:
+    """Whether `solver` has a version for `family`'s kind of task."""
+    if family in CONTENT:
+        return solver in CONTENT_SOLVERS
+    if family in ORGANIZE:
+        return solver in PLANS
+    return solver in SOLVERS
+
+
 def answers_at_once(text: str) -> Policy:
     """A policy that skips the tools and answers `text`."""
     return lambda _steps: Answer(text)
@@ -82,22 +93,32 @@ def score_records(
     workers: int = 8,
     image: str | None = None,
 ) -> list[Score | None]:
-    """Score `solver` on each record, in order; None where it doesn't apply (a one-shot
-    solver on a content task, or the other way round)."""
+    """Score `solver` on each record, in order; None where it doesn't apply (see
+    `applies`)."""
     out: list[Score | None] = [None] * len(records)
-    shot = [i for i, r in enumerate(records) if r.task.family not in CONTENT]
-    content = [i for i, r in enumerate(records) if r.task.family in CONTENT]
-    if solver in SOLVERS and shot:
+    todo = [i for i, r in enumerate(records) if applies(solver, r.task.family)]
+    shot = [i for i in todo if records[i].task.family not in (*CONTENT, *ORGANIZE)]
+    if shot:
         reply = SOLVERS[solver]
         items = [(records[i].spec, records[i].key, reply(records[i])) for i in shot]
         for i, e in zip(shot, run_many(items, workers=workers, image=image), strict=True):
             out[i] = e.score
-    if solver in CONTENT_SOLVERS and content:
-        answer = CONTENT_SOLVERS[solver]
+    episodes: list[int] = []
+    policies: list[Policy] = []
+    for i in todo:
+        r = records[i]
+        if r.task.family in CONTENT:
+            policies.append(answers_at_once(CONTENT_SOLVERS[solver](r)))
+        elif r.task.family in ORGANIZE:
+            policies.append(plan_policy(PLANS[solver](r)))
+        else:
+            continue
+        episodes.append(i)
+    if episodes:
         items = [
-            (records[i].spec, records[i].task, records[i].key, answers_at_once(answer(records[i])))
-            for i in content
+            (records[i].spec, records[i].task, records[i].key, p)
+            for i, p in zip(episodes, policies, strict=True)
         ]
-        for i, e in zip(content, run_agents(items, workers=workers, image=image), strict=True):
+        for i, e in zip(episodes, run_agents(items, workers=workers, image=image), strict=True):
             out[i] = e.score
     return out

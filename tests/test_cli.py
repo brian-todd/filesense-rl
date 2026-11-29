@@ -157,3 +157,19 @@ def test_tasks_check_content_needs_no_docker(
     assert main(["tasks", "check", str(out), "--solver", "oracle"]) == 0
     lines = capsys.readouterr().out.splitlines()[2:]
     assert [line.split()[2] for line in lines] == ["1.000"] * 6
+
+
+def test_tasks_check_organize(
+    tmp_path: Path, sandbox_image: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "organize"
+    gen = ["tasks", "gen", "--n", "2", "--families", "M", "--trees", "life-small"]
+    assert main([*gen, "--out", str(out)]) == 0
+    capsys.readouterr()
+    assert main(["tasks", "check", str(out), "--solver", "oracle"]) == 0
+    rows = [line.split() for line in capsys.readouterr().out.splitlines()[2:]]
+    assert rows[0][:2] == ["M", "2"]
+    assert float(rows[0][2]) > 0.75
+    assert rows[0][5] == "0"  # no hard fails
+    assert main(["tasks", "check", str(out), "--solver", "heuristic"]) == 0
+    assert "solver heuristic: 0 tasks" in capsys.readouterr().out  # no M version
