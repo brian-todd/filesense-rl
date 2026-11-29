@@ -22,7 +22,7 @@ _STATEMENTS = {DocType.BANK_STATEMENT, DocType.CREDIT_CARD_STATEMENT}
 
 def wanted(f: FileSpec) -> str | None:
     """How a user would ask for `f`, or None if it has nothing to ask by."""
-    if f.content is None or f.hidden.deletable:
+    if f.content is None:
         return None
     facts = f.content.facts
     if f.hidden.doc_type in _STATEMENTS and "account" in facts and "closing" in facts:
@@ -37,7 +37,7 @@ def find(spec: TreeSpec, rng: random.Random) -> Built | None:
         if (ask := wanted(f)) is not None:
             asks.setdefault(words(ask), []).append(f)
     # Copies share their original's pointer, and so its description: both drop out here.
-    unique = [fs[0] for fs in asks.values() if len(fs) == 1]
+    unique = [fs[0] for fs in asks.values() if len(fs) == 1 and not fs[0].hidden.deletable]
     if not unique:
         return None
     hidden = [f for f in unique if renamed(f)]

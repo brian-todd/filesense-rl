@@ -135,6 +135,7 @@ def test_find_descriptions_are_unique() -> None:
         assert ask in r.task.instruction
         same = [g for g in user_files(r.spec) if (w := wanted(g)) and words(w) == words(ask)]
         assert same == [f]
+        assert not any(g.hidden.duplicate_of == path for g in r.spec.files)  # no copies
         assert p.folder_credit == 0.5
         renamed_share += renamed(f)
     assert renamed_share > 0
