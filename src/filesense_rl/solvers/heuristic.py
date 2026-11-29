@@ -99,7 +99,7 @@ def guess_type(path: str) -> DocType | None:
 
 def _mentioned(spec: TreeSpec, instruction: str, *, dirs: bool) -> str:
     paths = [d.path for d in spec.dirs] if dirs else [f.path for f in spec.files]
-    hits = [p for p in paths if f" {shell_escape(p + '/' if dirs else p)}" in instruction]
+    hits = [p for p in paths if f" {shell_escape(p)}{'/' if dirs else ''}" in instruction]
     return max(hits, key=len)
 
 

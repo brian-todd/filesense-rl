@@ -34,7 +34,7 @@ def sensitive(spec: TreeSpec, rng: random.Random) -> Built | None:
         return None
     d, inside, hits = rng.choice(folders)
     instruction = (
-        f"Which files in {shell_escape(d + '/')} (at any depth) likely contain personal, "
+        f"Which files in {shell_escape(d)}/ (at any depth) likely contain personal, "
         "financial, or medical information? List their paths, one per line."
     )
     key = AnswerKey.model_validate(

@@ -60,7 +60,7 @@ def explain(spec: TreeSpec, rng: random.Random) -> Built | None:
         main = [min(types, key=lambda t: (-types[t], t))]
 
     instruction = (
-        f"What is the folder {shell_escape(d + '/')} for? Answer in three lines:\n"
+        f"What is the folder {shell_escape(d)}/ for? Answer in three lines:\n"
         f"event: the kind of life event most of its files come from ({EVENT_TYPES})\n"
         "years: the first and last year its files are from (like 2022-2023)\n"
         "types: its main document types, comma-separated"

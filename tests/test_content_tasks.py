@@ -155,7 +155,7 @@ def test_explain_fields() -> None:
         p = r.key.typed_payload()
         assert isinstance(p, FieldsPayload)
         (folder,) = [
-            d.path for d in r.spec.dirs if f" {shell_escape(d.path + '/')} " in r.task.instruction
+            d.path for d in r.spec.dirs if f" {shell_escape(d.path)}/ " in r.task.instruction
         ]
         inside = [f for f in user_files(r.spec) if f.path.startswith(folder + "/")]
         assert inside
