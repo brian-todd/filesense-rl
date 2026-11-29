@@ -21,12 +21,14 @@ Life-simulator trees (persona -> timeline -> labeled files -> noise):
 uv run filesense gen --n 100 --size full --report     # shape metrics; add --out DIR to save
 ```
 
-Task sets for the one-shot bash format:
+Task sets: families A-F are one-shot bash tasks on metadata; G-L ask about content and run
+as tool episodes with `peek` (they need life trees):
 
 ```sh
-uv run filesense tasks gen --n 1000 --seed 0          # -> /data/projects/filesense-rl/tasks/...
-uv run filesense tasks gen --n 1000 --trees life-small  # tasks on life-simulator trees
-uv run filesense tasks check <dir> --solver oracle    # rewards per family, in the sandbox
+uv run filesense tasks gen --n 1000 --seed 0          # A-F -> /data/projects/filesense-rl/tasks/...
+uv run filesense tasks gen --n 1000 --trees life-small  # A-L on life-simulator trees
+uv run filesense tasks check <dir> --solver oracle    # rewards per family (A-F in the sandbox)
+uv run filesense tasks check <dir> --solver heuristic # G-L metadata baseline, no peeks
 ```
 
 File content for `peek` is synthetic by default. Real photos come from Open Images:

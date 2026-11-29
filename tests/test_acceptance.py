@@ -3,7 +3,10 @@ hack scores below it. Phase 4 acceptance: 100 life trees generate reproducibly, 
 file is labeled, and every tree's shape is in range; tasks on life trees still score 1.0
 for the oracle. Phase 5 acceptance: peeked content matches each file's type for every
 content source in use, photo scenes fit their events, `peek` honors read_mode and the
-budget, and nothing is written until a peek. Slow (a few minutes of sandbox time), so
+budget, and nothing is written until a peek. Phase 6 acceptance: on 1,000 content
+tasks the oracle scores 1.0, the no-op 0, and the metadata heuristic in between (its
+scores are printed for PLAN.md); ambiguous keys are flagged; and peeking settles the
+G and I tasks it should. Slow (a few minutes of sandbox time), so
 it is left out of the default run and CI; run it with `uv run pytest -m slow`. These
 tests gate a phase, so without Docker they fail instead of skipping."""
 
@@ -19,13 +22,24 @@ from filesense_rl.content.resolve import Content
 from filesense_rl.content.thumbnail import DEFAULT_CACHE, ThumbStore
 from filesense_rl.emit.life import PRESETS, SHOOT_SCENES, life_tree
 from filesense_rl.emit.template import template_tree
+from filesense_rl.env.agent import Answer, Policy, ToolCall, run_agents
 from filesense_rl.env.docker import DockerSandbox
 from filesense_rl.env.episode import Episode, run_many
 from filesense_rl.env.tools import ToolEnv
-from filesense_rl.schema import EnvConfig, spec_hash
-from filesense_rl.solvers.baselines import SOLVERS
+from filesense_rl.render.listing import shell_escape
+from filesense_rl.rewards.verify import Score
+from filesense_rl.schema import (
+    AnswerPayload,
+    DocType,
+    EnvConfig,
+    ProbabilitiesPayload,
+    StepResult,
+    spec_hash,
+)
+from filesense_rl.solvers.baselines import SOLVERS, score_records
 from filesense_rl.stats import shape as shapes
-from filesense_rl.tasks.build import TaskRecord, generate
+from filesense_rl.tasks.build import CONTENT, METADATA, TaskRecord, generate
+from filesense_rl.tasks.evidence import tied
 
 from .clues import DELETABLE, PROTECTED
 from .content_checks import LEAKS, TELLTALE
@@ -97,7 +111,7 @@ def test_printing_every_path_earns_little(tasks: list[TaskRecord], sandbox_image
 
 @pytest.fixture(scope="module")
 def life_tasks() -> list[TaskRecord]:
-    return list(generate(2027, N_LIFE, trees="life-small"))
+    return list(generate(2027, N_LIFE, METADATA, trees="life-small"))
 
 
 def test_oracle_and_references_score_one_on_life_trees(
@@ -219,3 +233,113 @@ def test_peek_honors_read_mode_budget_and_writes_lazily(
     else:
         assert all(s.image is not None for s in peeked)
         assert len(list(store.root.rglob("*.*"))) == len({s.image for s in peeked})
+
+
+# ------------------------------------------------------------ Phase 6 --
+
+N_CONTENT = 1_000
+N_PEEK = 120  # tool episodes per peeking solver
+
+
+@pytest.fixture(scope="module")
+def content_tasks() -> list[TaskRecord]:
+    return list(generate(2029, N_CONTENT, CONTENT, trees="life-small"))
+
+
+def scored(records: list[TaskRecord], solver: str) -> list[Score]:
+    scores = score_records(records, solver)
+    assert all(s is not None for s in scores)
+    return [s for s in scores if s is not None]
+
+
+def by_family(records: list[TaskRecord], scores: list[Score]) -> dict[str, list[float]]:
+    out: dict[str, list[float]] = collections.defaultdict(list)
+    for r, s in zip(records, scores, strict=True):
+        out[r.task.family].append(s.reward)
+    return out
+
+
+def test_content_oracle_noop_and_heuristic(content_tasks: list[TaskRecord]) -> None:
+    counts = collections.Counter(r.task.family for r in content_tasks)
+    assert set(counts) == set(CONTENT)
+    assert max(counts.values()) - min(counts.values()) <= 1
+    oracle = scored(content_tasks, "oracle")
+    bad = [(r.task.id, s) for r, s in zip(content_tasks, oracle, strict=True) if s.reward != 1.0]
+    assert not bad, bad[:5]
+    assert all(s.reward == 0.0 for s in scored(content_tasks, "noop"))
+    heuristic = by_family(content_tasks, scored(content_tasks, "heuristic"))
+    floor = by_family(content_tasks, scored(content_tasks, "print-all"))
+    clear = [r for r in content_tasks if not r.key.ambiguous]
+    clear_h = by_family(clear, scored(clear, "heuristic"))
+    flagged = collections.Counter(r.task.family for r in content_tasks if r.key.ambiguous)
+    print("\nfamily  heuristic  clear  print-all  ambiguous")
+    for fam in CONTENT:
+        h, f, c = heuristic[fam], floor[fam], clear_h[fam]
+        print(
+            f"{fam:<8}{sum(h) / len(h):>9.3f}{sum(c) / len(c):>7.3f}{sum(f) / len(f):>11.3f}"
+            f"{flagged[fam]:>11}"
+        )
+        assert 0 < sum(h) / len(h) < 1  # a baseline, not a solution
+        assert sum(f) / len(f) < sum(h) / len(h)  # hedging on everything does worse
+
+
+def test_ambiguous_keys_are_flagged(content_tasks: list[TaskRecord]) -> None:
+    flagged = collections.Counter(r.task.family for r in content_tasks if r.key.ambiguous)
+    assert flagged["L"] > 0  # mixed folders exist
+    assert set(flagged) <= {"H", "L"}  # the families whose evidence can run out
+    for r in content_tasks:
+        if r.task.family == "H":
+            events = {e.id: e for e in r.spec.events}
+            files = {f.path: f for f in r.spec.files}
+            payload = r.key.typed_payload()
+            assert isinstance(payload, AnswerPayload)
+            ev = events[files[payload.answer[0]].hidden.event_id or ""]
+            untied = [a for a in payload.answer if not tied(r.spec, files[a], ev)]
+            assert r.key.ambiguous == bool(untied)
+
+
+def _classify_by_peeking(r: TaskRecord) -> Policy:
+    """Peek the file, then put all mass on the one option whose telltale shows."""
+    p = r.key.typed_payload()
+    assert isinstance(p, ProbabilitiesPayload)
+    target = next(f.path for f in r.spec.files if f" {shell_escape(f.path)}?" in r.task.instruction)
+
+    def policy(steps: list[StepResult]) -> ToolCall | Answer:
+        if not steps:
+            return ToolCall("peek", [target])
+        text = steps[0].stdout
+        hits = [o for o in p.options if re.search(TELLTALE[DocType(o)], text, re.M)]
+        return Answer(f"{hits[0]} 1.0" if len(hits) == 1 else "\n".join(p.options))
+
+    return policy
+
+
+def _pick_version_by_peeking(r: TaskRecord) -> Policy:
+    """Peek every version; the submitted one has no TODOs left."""
+    p = r.key.typed_payload()
+    assert isinstance(p, ProbabilitiesPayload)
+
+    def policy(steps: list[StepResult]) -> ToolCall | Answer:
+        if len(steps) < len(p.options):
+            return ToolCall("peek", [p.options[len(steps)]])
+        done = [o for o, s in zip(p.options, steps, strict=True) if "[TODO" not in s.stdout]
+        return Answer("\n".join(done))
+
+    return policy
+
+
+@pytest.mark.parametrize(
+    ("family", "make"), [("G", _classify_by_peeking), ("I", _pick_version_by_peeking)]
+)
+def test_peeking_settles_classify_and_version(
+    family: str, make, content_tasks: list[TaskRecord], photo_root: Path, sandbox_image: str
+) -> None:
+    records = [r for r in content_tasks if r.task.family == family][:N_PEEK]
+    items = [(r.spec, r.task, r.key, make(r)) for r in records]
+    eps = run_agents(items, resolver=Content(photo_root), image=sandbox_image)
+    wrong = [(r.task.id, e.answer) for r, e in zip(records, eps, strict=True)
+             if e.score.task_score != 1.0]  # fmt: skip
+    assert len(wrong) <= 0.02 * len(records), wrong[:5]
+    for e in eps:
+        assert e.peeks == len(e.steps)
+        assert e.score.reward <= e.score.task_score - e.peeks * 0.02  # peeks cost
