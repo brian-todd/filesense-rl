@@ -2,10 +2,11 @@
 
 `fetch` downloads a few parquet files of `Fhrozen/openimages-narratives-v2` (Open Images V7
 photos from Flickr, CC BY 2.0, with model-written captions) at a pinned commit, one file
-at a time, into the content cache. It keeps photos whose caption matches a scene
-(wedding, party, beach ...) as small JPEG thumbnails plus an index with each photo's
-caption, author, and source URL (for attribution), and deletes each downloaded file
-before the next. Nothing is ever written outside the cache root.
+at a time (each is downloaded in full, ~494 MB, then deleted), into the content cache. It
+keeps photos whose caption matches a scene (wedding, party, beach ...) as small JPEG
+thumbnails in the cache's ThumbStore, so image-mode peeks reuse them rather than copying,
+plus an index with each photo's caption, author, and source URL (for attribution).
+Nothing is ever written outside the cache root.
 
 Trees stay offline: the generator picks a scene from the event, and a pointer's key
 "scene:k" means the k-th photo of that scene (mod how many were kept), so it resolves
@@ -25,6 +26,8 @@ from functools import cache
 from pathlib import Path
 
 from PIL import Image
+
+from filesense_rl.content.thumbnail import ThumbStore
 
 REPO = "Fhrozen/openimages-narratives-v2"
 REVISION = "e4eff2b2d518549dd3236a62f568323f2129242a"
@@ -97,10 +100,11 @@ def fetch(
     download = download or _download
 
     base = _dir(root)
-    thumbs = base / "thumbs"
+    store = ThumbStore(root)
     tmp = base / "download"
-    shutil.rmtree(thumbs, ignore_errors=True)  # a re-fetch starts clean
-    thumbs.mkdir(parents=True)
+    base.mkdir(parents=True, exist_ok=True)
+    for old in _shas(base):  # a re-fetch starts clean: drop the last fetch's photos
+        store.path(old, ".jpg").unlink(missing_ok=True)
     kept: dict[str, list[dict]] = {name: [] for name in SCENE_NAMES}
     for filename in files:
         tmp.mkdir(exist_ok=True)
@@ -120,10 +124,10 @@ def fetch(
                         jpeg, (w, h) = _thumbnail(data)
                     except OSError:
                         continue  # an undecodable image: skip it
-                    (thumbs / f"{row['ImageId']}.jpg").write_bytes(jpeg)
                     kept[scene].append(
                         {
                             "id": row["ImageId"],
+                            "sha": store.put(jpeg),
                             "caption": opening(row["caption"]),
                             "author": row["Author"],
                             "url": row["OriginalURL"],
@@ -149,6 +153,14 @@ def fetch(
     return {k: len(v) for k, v in kept.items()}
 
 
+def _shas(base: Path) -> list[str]:
+    try:
+        index = json.loads((base / "index.json").read_text())
+    except FileNotFoundError:
+        return []
+    return [p["sha"] for photos in index["photos"].values() for p in photos if "sha" in p]
+
+
 @dataclass(frozen=True)
 class Photo:
     id: str
@@ -157,6 +169,7 @@ class Photo:
     url: str
     width: int
     height: int
+    sha: str
     thumb: Path
 
     def jpeg(self) -> bytes:
@@ -164,20 +177,21 @@ class Photo:
 
 
 @cache
-def _load(base: Path) -> dict[str, list[Photo]] | None:
+def _load(root: Path) -> dict[str, list[Photo]] | None:
     try:
-        index = json.loads((base / "index.json").read_text())
+        index = json.loads((_dir(root) / "index.json").read_text())
     except FileNotFoundError:
         return None
+    store = ThumbStore(root)
     return {
-        scene: [Photo(**p, thumb=base / "thumbs" / f"{p['id']}.jpg") for p in photos]
+        scene: [Photo(**p, thumb=store.path(p["sha"], ".jpg")) for p in photos]
         for scene, photos in index["photos"].items()
     }
 
 
 def photo(root: Path, key: str) -> Photo | None:
     """The photo a "scene:k" key names, or None if not fetched (or none kept for it)."""
-    photos = _load(_dir(root))
+    photos = _load(Path(root))
     scene, _, k = key.partition(":")
     pool = (photos or {}).get(scene)
     if not pool or not k.isdigit():

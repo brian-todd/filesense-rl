@@ -12,6 +12,7 @@ from PIL import Image
 from filesense_rl.content.adapters import open_images
 from filesense_rl.content.adapters.open_images import fetch, opening, photo, scene_of
 from filesense_rl.content.resolve import Content
+from filesense_rl.content.thumbnail import ThumbStore
 from filesense_rl.emit.life import PRESETS, life_tree
 
 CAPTIONS = [
@@ -81,16 +82,42 @@ def test_scenes_and_openings() -> None:
 
 def test_fetch_keeps_thumbnails_and_index_only(fetched: Path) -> None:
     base = fetched / "open_images"
-    assert sorted(p.name for p in base.iterdir()) == ["index.json", "thumbs"]  # downloads gone
+    assert [p.name for p in base.iterdir()] == ["index.json"]  # downloads gone
     index = json.loads((base / "index.json").read_text())
     assert index["revision"] == open_images.REVISION
+    store = ThumbStore(fetched)
+    shas = []
     for entries in index["photos"].values():
         assert [e["id"] for e in entries] == sorted(e["id"] for e in entries)
         for e in entries:
-            img = Image.open(base / "thumbs" / f"{e['id']}.jpg")
+            img = Image.open(io.BytesIO(store.get(e["sha"])))
             assert max(img.size) == open_images.THUMB
             assert e["author"]
             assert e["url"].startswith("https://")
+            shas.append(e["sha"])
+    assert sorted(p.stem for p in store.root.rglob("*.jpg")) == sorted(set(shas))
+
+
+def test_photo_peeks_reuse_the_fetched_file(fetched: Path) -> None:
+    pic = photo(fetched, "beach:0")
+    assert pic is not None
+    before = sorted(ThumbStore(fetched).root.rglob("*"))
+    assert ThumbStore(fetched).put(pic.jpeg()) == pic.sha  # same file, no copy
+    assert sorted(ThumbStore(fetched).root.rglob("*")) == before
+
+
+def test_refetch_drops_the_last_fetchs_photos(fetched: Path, tmp_path: Path) -> None:
+    def download(filename: str, dest: Path) -> Path:
+        out = dest / filename
+        _shard(out, 5000)  # different ImageIds, same images
+        return out
+
+    store = ThumbStore(fetched)
+    old = {p.name for p in store.root.rglob("*.jpg")}
+    fetch(fetched, ["g.parquet"], download=download, cap=1, log=lambda _: None)
+    new = {p.name for p in store.root.rglob("*.jpg")}
+    assert len(old) == 6  # six matching captions (both shards share images)
+    assert len(new) == 5  # one per scene: the second wedding photo is gone
 
 
 def test_keys_resolve_by_scene_and_wrap(fetched: Path) -> None:
