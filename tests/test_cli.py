@@ -33,8 +33,8 @@ def test_console_script_help() -> None:
 
 
 def test_pending_command_reports_phase(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["sft"]) == 2
-    assert "phase 8" in capsys.readouterr().err
+    assert main(["eval"]) == 2
+    assert "phase 9" in capsys.readouterr().err
 
 
 def test_gen_writes_trees_and_reports(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

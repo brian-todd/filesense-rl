@@ -11,7 +11,6 @@ from filesense_rl import __version__
 
 # Subcommands not built yet, mapped to the PLAN.md phase that delivers them.
 _PENDING: dict[str, tuple[str, int]] = {
-    "sft": ("Render SFT trajectories.", 8),
     "eval": ("Run the eval harness.", 9),
 }
 _ORDER = ["gen", "materialize", "sandbox", "tasks", "content", "sft", "eval"]
@@ -189,6 +188,58 @@ def _cmd_content_fetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sft_build(args: argparse.Namespace) -> int:
+    from filesense_rl.content.resolve import Content
+    from filesense_rl.content.thumbnail import ThumbStore
+    from filesense_rl.env.image import docker_available, ensure_image
+    from filesense_rl.render.sft import DEFAULT_ROOT, MIN_TASK_SCORE, build, save
+    from filesense_rl.tasks.build import derive_seed, generate
+
+    if not docker_available():
+        print("filesense sft build: Docker is not available", file=sys.stderr)
+        return 1
+    name = f"seed{args.seed}-life{args.life}-template{args.template}"
+    out = args.out or DEFAULT_ROOT / name
+    if out.exists() and any(out.iterdir()):
+        print(f"filesense sft build: output directory is not empty: {out}", file=sys.stderr)
+        return 1
+    template_seed = derive_seed(args.seed, "template")
+    records = [
+        *generate(args.seed, args.life, trees="life-small"),
+        *generate(template_seed, args.template, trees="template"),
+    ]
+    thumbs = ThumbStore(args.content_root)
+    examples, report = build(
+        records,
+        resolver=Content(args.content_root),
+        thumbs=thumbs,
+        image_share=args.image_share,
+        workers=args.workers,
+        image=ensure_image(),
+    )
+    meta = {
+        "seed": args.seed,
+        "life_tasks": args.life,
+        "template_tasks": args.template,
+        "template_seed": template_seed,
+        "image_share": args.image_share,
+        "min_task_score": MIN_TASK_SCORE,
+        "thumbs": str(thumbs.root),
+        **report.as_dict(),
+    }
+    save(examples, out, meta)
+    print(f"wrote {len(examples)} examples ({len(records)} tasks) to {out}")
+    for fam in sorted(report.tasks):
+        drops = ", ".join(
+            f"{why} {n}" for (f, why), n in sorted(report.dropped.items()) if f == fam
+        )
+        print(
+            f"  {fam}: {report.kept[fam]}/{report.tasks[fam]} kept"
+            + (f" ({drops})" if drops else "")
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="filesense",
@@ -275,6 +326,45 @@ def build_parser() -> argparse.ArgumentParser:
                 help=f"content cache (default {DEFAULT_CACHE})",
             )
             f.set_defaults(func=_cmd_content_fetch)
+        elif name == "sft":
+            from filesense_rl.content.thumbnail import DEFAULT_CACHE
+            from filesense_rl.render.sft import IMAGE_SHARE
+
+            help_text = "Build SFT datasets: oracle trajectories that pass the verifiers."
+            p = sub.add_parser(name, help=help_text, description=help_text)
+            ssub = p.add_subparsers(dest="action", metavar="ACTION", required=True)
+            b = ssub.add_parser(
+                "build", help="generate tasks, run the solvers in the sandbox, write JSONL"
+            )
+            b.add_argument("--seed", type=int, default=0)
+            b.add_argument(
+                "--life", type=_count, default=9100, help="tasks on life trees, A-M (default 9100)"
+            )
+            b.add_argument(
+                "--template",
+                type=_count,
+                default=1800,
+                help="tasks on template trees, A-F (default 1800)",
+            )
+            b.add_argument(
+                "--image-share",
+                type=float,
+                default=IMAGE_SHARE,
+                help=f"share of content episodes that peek thumbnails (default {IMAGE_SHARE})",
+            )
+            b.add_argument(
+                "--content-root",
+                type=Path,
+                default=DEFAULT_CACHE,
+                help=f"content cache (default {DEFAULT_CACHE})",
+            )
+            b.add_argument("--workers", type=int, default=8, help="parallel sandboxes")
+            b.add_argument(
+                "--out",
+                type=Path,
+                help="output dir (default /data/projects/filesense-rl/sft/<name>)",
+            )
+            b.set_defaults(func=_cmd_sft_build)
         elif name == "sandbox":
             help_text = "Build the sandbox image or remove leftover sandbox containers."
             p = sub.add_parser(name, help=help_text, description=help_text)

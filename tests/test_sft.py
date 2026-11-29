@@ -1,0 +1,104 @@
+"""SFT dataset builds: filtering, image peeks, dedup, files on disk, and the CLI."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from filesense_rl.cli import main
+from filesense_rl.content.resolve import Content
+from filesense_rl.content.thumbnail import ThumbStore
+from filesense_rl.render.leak import leaks
+from filesense_rl.render.sft import build, image_mode, load, save
+from filesense_rl.solvers.grounded import VOCAB
+from filesense_rl.tasks.build import FAMILIES, METADATA, build_task
+
+
+def test_image_mode_is_fixed_by_task_id() -> None:
+    ids = [f"G.classify.{i:04d}" for i in range(2000)]
+    picks = [image_mode(t, 0.25) for t in ids]
+    assert picks == [image_mode(t, 0.25) for t in ids]
+    assert 0.2 < sum(picks) / len(picks) < 0.3
+    assert not any(image_mode(t, 0.0) for t in ids)
+    assert all(image_mode(t, 1.0) for t in ids)
+
+
+@pytest.fixture(scope="module")
+def built(sandbox_image: str, tmp_path_factory: pytest.TempPathFactory):
+    root = Path(tmp_path_factory.mktemp("content"))
+    life = [build_task(808, i, f, "life-small") for i, f in enumerate(sorted(FAMILIES))]
+    template = [build_task(809, i, f) for i, f in enumerate(METADATA)]
+    records = [*life, *template, life[6]]  # the G task twice: one copy is a duplicate
+    examples, report = build(
+        records,
+        resolver=Content(root),
+        thumbs=ThumbStore(root),
+        image_share=1.0,  # every content episode peeks thumbnails
+        workers=8,
+        image=sandbox_image,
+    )
+    return records, examples, report, root
+
+
+def test_report_accounts_for_every_task(built) -> None:
+    records, examples, report, _root = built
+    assert sum(report.tasks.values()) == len(records)
+    assert sum(report.kept.values()) == len(examples)
+    assert sum(report.dropped.values()) == len(records) - len(examples)
+    assert report.dropped[("G", "duplicate")] == 1
+    assert len({e.id for e in examples}) == len(examples)
+
+
+def test_examples_pass_the_filters(built) -> None:
+    records, examples, _report, _root = built
+    by_id = {r.task.id: r for r in records}
+    for e in examples:
+        r = by_id[e.task_id]
+        assert e.family == r.task.family
+        assert e.score > 0  # no hard fail (the build kept task scores >= MIN_TASK_SCORE)
+        vocab = VOCAB if e.tools else ()
+        if not e.images:
+            assert leaks(e, r.spec, vocab) == []
+    shot = [e for e in examples if not e.tools]
+    assert {e.family for e in shot} == set(METADATA)
+    assert {e.source for e in shot} == {"oracle", "reference"}
+
+
+def test_image_peeks_carry_thumbnails(built) -> None:
+    _records, examples, _report, root = built
+    store = ThumbStore(root)
+    with_images = [e for e in examples if e.images]
+    assert with_images, "image_share 1.0 should give thumbnails"
+    for e in with_images:
+        assert e.family in "GHIJKL"
+        for sha in e.images:
+            assert list(store.root.rglob(f"{sha}.*")), sha
+    assert not any(e.images for e in examples if e.family == "M")  # M peeks text
+
+
+def test_save_and_load(built, tmp_path: Path) -> None:
+    _records, examples, report, _root = built
+    out = tmp_path / "set"
+    save(examples, out, {"seed": 808, **report.as_dict()})
+    assert load(out) == examples
+    lines = (out / "examples.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == len(examples)
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["examples"] == len(examples)
+    assert manifest["dropped"]["G duplicate"] == 1
+    with pytest.raises(FileExistsError):
+        save(examples, out, {})
+
+
+def test_cli_build(sandbox_image: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    del sandbox_image  # built and cached by the fixture
+    out = tmp_path / "sft"
+    args = ["sft", "build", "--life", "4", "--template", "2", "--seed", "3", "--out", str(out)]
+    assert main([*args, "--content-root", str(tmp_path / "content")]) == 0
+    printed = capsys.readouterr().out
+    assert f"to {out}" in printed
+    examples = load(out)
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["examples"] == len(examples) > 0
+    assert manifest["life_tasks"] == 4
+    assert main([*args, "--content-root", str(tmp_path / "content")]) == 1  # not empty
