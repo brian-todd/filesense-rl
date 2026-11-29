@@ -1,13 +1,17 @@
 """Content pointers: set at creation, shared by duplicates, absent where there's no preview."""
 
 import collections
+import re
 
 import pytest
 
 from filesense_rl.content.bind import NO_PREVIEW, TEXT_ONLY
+from filesense_rl.content.synthetic import RENDER, render_text
 from filesense_rl.emit.life import PRESETS, life_tree
 from filesense_rl.emit.template import template_tree
-from filesense_rl.schema import TreeSpec
+from filesense_rl.schema import DocType, TreeSpec
+
+from .factories import T0
 
 
 @pytest.fixture(scope="module")
@@ -69,3 +73,95 @@ def test_life_facts_agree_with_names(trees: list[TreeSpec]) -> None:
                 assert facts["owner"] in facts["title"]
                 owners += 1
     assert owners > 0
+
+
+# What each type's synthetic content must say, so a peek tells the types apart.
+TELLTALE: dict[DocType, str] = {
+    DocType.LETTER: r"Dear |invited|Sincerely",
+    DocType.FORM: r"^FORM: ",
+    DocType.EMAIL: r"^From: .*\nTo: ",
+    DocType.HANDWRITTEN: r"handwritten",
+    DocType.ADVERTISEMENT: r"SALE",
+    DocType.SCIENTIFIC_REPORT: r"LAB REPORT|TEST RESULTS",
+    DocType.SCIENTIFIC_PUBLICATION: r"^Abstract$",
+    DocType.SPECIFICATION: r"SYLLABUS|MANUAL|SPECIFICATION",
+    DocType.FILE_FOLDER: r"file folder",
+    DocType.NEWS_ARTICLE: r"Newsletter",
+    DocType.BUDGET: r"^BUDGET",
+    DocType.INVOICE: r"^INVOICE$",
+    DocType.PRESENTATION: r"^Slide 1: ",
+    DocType.QUESTIONNAIRE: r"^QUESTIONNAIRE$",
+    DocType.RESUME: r"^EXPERIENCE$",
+    DocType.MEMO: r"^MEMORANDUM$",
+    DocType.RECEIPT: r"RECEIPT",
+    DocType.TAX_FORM: r"^Form (W-2|1099-NEC|1040) ",
+    DocType.LEASE: r"LEASE AGREEMENT",
+    DocType.ID_SCAN: r"^PASSPORT$",
+    DocType.BANK_STATEMENT: r"STATEMENT OF ACCOUNT",
+    DocType.CREDIT_CARD_STATEMENT: r"CREDIT CARD STATEMENT",
+    DocType.PAY_STUB: r"EARNINGS STATEMENT",
+    DocType.BOARDING_PASS: r"^BOARDING PASS$",
+    DocType.PHOTO: r"^Photo, \d+ x \d+",
+    DocType.SCREENSHOT: r"^Screenshot, ",
+    DocType.VIDEO: r"^Video, ",
+    DocType.AUDIO_TRACK: r"^Title: .*\nArtist: ",
+    DocType.DATASET: r"<gpx|^[a-z]+,[a-z]+",
+    DocType.NOTES: r"(?i)notes|itinerary|problem set|ingredients|^# ",
+    DocType.ESSAY: r"This essay examines",
+    DocType.CONTRACT: r"AGREEMENT|INSURANCE POLICY",
+    DocType.MEDICAL_RECORD: r"VISIT SUMMARY|TEST RESULTS",
+}
+LEAKS = re.compile(r"\bev\d{3}\b|deletable|protected|duplicate|is_final|bundle", re.IGNORECASE)
+
+
+def test_every_previewable_type_has_a_renderer() -> None:
+    assert set(RENDER) == set(DocType) - NO_PREVIEW
+    assert set(TELLTALE) == set(RENDER)
+
+
+def test_synthetic_content_matches_type_and_leaks_nothing(trees: list[TreeSpec]) -> None:
+    seen = collections.Counter()
+    for t in trees:
+        for f in t.files:
+            text = render_text(t, f)
+            if f.content is None:
+                assert text is None
+                continue
+            assert text
+            assert len(text.encode()) < 2_000
+            assert re.search(TELLTALE[f.hidden.doc_type], text, re.MULTILINE), (f.path, text)
+            assert not LEAKS.search(text), (f.path, text)
+            assert f.hidden.description not in text
+            seen[f.hidden.doc_type] += 1
+    assert len(seen) > 25
+
+
+def test_content_ignores_path_and_timestamps(trees: list[TreeSpec]) -> None:
+    t = trees[-1]
+    for f in t.files[:200]:
+        moved = f.model_copy(update={"path": f"Elsewhere/{f.path}", "mtime": T0, "size": 1})
+        assert render_text(t, moved) == render_text(t, f)
+
+
+def test_content_agrees_with_facts(trees: list[TreeSpec]) -> None:
+    checked = 0
+    for t in trees:
+        for f in t.files:
+            facts = f.content.facts if f.content else {}
+            text = render_text(t, f) or ""
+            for key in ("account", "artist", "album"):
+                if key in facts:
+                    assert facts[key] in text, (f.path, key)
+                    checked += 1
+            if "owner" in facts and f.hidden.doc_type in (DocType.RESUME, DocType.PAY_STUB):
+                assert facts["owner"] in text
+                checked += 1
+    assert checked > 50
+
+
+def test_drafts_and_finals_read_differently(trees: list[TreeSpec]) -> None:
+    for t in trees:
+        for f in t.files:
+            if f.hidden.doc_type == DocType.ESSAY:
+                text = render_text(t, f) or ""
+                assert ("[TODO" in text) == (not f.hidden.is_final)
