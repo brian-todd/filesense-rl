@@ -20,6 +20,7 @@ from filesense_rl.tasks.build import CONTENT, TaskRecord, generate
 from filesense_rl.tasks.classify import BY_EXTENSION, N_OPTIONS
 from filesense_rl.tasks.common import basename, extension
 from filesense_rl.tasks.evidence import (
+    DATE_SPAN,
     READ_BUDGET,
     contains,
     describe,
@@ -161,6 +162,13 @@ def test_explain_fields() -> None:
         counts = collections.Counter(f.hidden.doc_type for f in inside)
         assert all(counts[t] >= 0.2 * len(inside) for t in p.doc_types) or len(p.doc_types) == 1
         flagged += r.key.ambiguous
+        events = {e.id: e for e in r.spec.events}
+        long_events = all(
+            (e := events.get(f.hidden.event_id or "")) is None or e.end - e.start > DATE_SPAN
+            for f in inside
+        )
+        if long_events:  # years come straight from the files' dates
+            assert p.years == [min(f.mtime.year for f in inside), max(f.mtime.year for f in inside)]
     assert 0 < flagged < N  # some folders are real mixes, most are not
 
 

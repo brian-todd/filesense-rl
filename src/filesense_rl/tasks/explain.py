@@ -3,8 +3,9 @@
 - event: the event type most of the folder's files come from ("none" when most come
   from no event). If no type, or "none", covers 60% of the files, the folder is a
   real mix and the key is flagged ambiguous (its field holds the most common one).
-- years: the first and last year its files are from: an event file's event years
-  (noise can reset mtimes), otherwise its mtime year.
+- years: the first and last year its files are from: for a file of a short event its
+  event's years (noise can reset mtimes), otherwise its mtime year (a hobby or a job
+  spans years; its files are from when they were made).
 - types: the doc types that make up at least 20% of its files (or the most common one).
 """
 
@@ -16,7 +17,7 @@ from collections import Counter
 from filesense_rl.render.listing import shell_escape
 from filesense_rl.schema import AnswerKey, EventType, TreeSpec
 from filesense_rl.tasks.common import Built, Template, protected_paths
-from filesense_rl.tasks.evidence import user_files
+from filesense_rl.tasks.evidence import DATE_SPAN, user_files
 
 MIN_FILES, MAX_FILES = 4, 60
 MAJORITY = 0.6
@@ -50,7 +51,8 @@ def explain(spec: TreeSpec, rng: random.Random) -> Built | None:
     years: list[int] = []
     for f in inside:
         ev = events.get(f.hidden.event_id or "")
-        years += [ev.start.year, ev.end.year] if ev else [f.mtime.year]
+        short = ev is not None and ev.end - ev.start <= DATE_SPAN
+        years += [ev.start.year, ev.end.year] if ev and short else [f.mtime.year]
 
     types = Counter(f.hidden.doc_type for f in inside)
     main = sorted(t for t, n in types.items() if n >= MAIN_TYPE * len(inside))
