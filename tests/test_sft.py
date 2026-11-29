@@ -9,7 +9,7 @@ from filesense_rl.cli import main
 from filesense_rl.content.resolve import Content
 from filesense_rl.content.thumbnail import ThumbStore
 from filesense_rl.render.leak import leaks
-from filesense_rl.render.sft import build, image_mode, load, save
+from filesense_rl.render.sft import build, image_mode, image_texts, load, save
 from filesense_rl.solvers.grounded import VOCAB
 from filesense_rl.tasks.build import FAMILIES, METADATA, build_task
 
@@ -50,15 +50,15 @@ def test_report_accounts_for_every_task(built) -> None:
 
 
 def test_examples_pass_the_filters(built) -> None:
-    records, examples, _report, _root = built
+    records, examples, _report, root = built
     by_id = {r.task.id: r for r in records}
+    resolver = Content(root)
     for e in examples:
         r = by_id[e.task_id]
         assert e.family == r.task.family
         assert e.score > 0  # no hard fail (the build kept task scores >= MIN_TASK_SCORE)
         vocab = VOCAB if e.tools else ()
-        if not e.images:
-            assert leaks(e, r.spec, vocab) == []
+        assert leaks(e, r.spec, vocab, image_texts(e, r.spec, resolver)) == []
     shot = [e for e in examples if not e.tools]
     assert {e.family for e in shot} == set(METADATA)
     assert {e.source for e in shot} == {"oracle", "reference"}

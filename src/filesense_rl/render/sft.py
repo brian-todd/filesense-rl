@@ -31,7 +31,7 @@ from filesense_rl.render.chat import episode_example, one_shot_example
 from filesense_rl.render.leak import leaks
 from filesense_rl.render.prompt import episode_messages, one_shot_messages
 from filesense_rl.render.response import script_response
-from filesense_rl.schema import EnvConfig, SFTExample
+from filesense_rl.schema import EnvConfig, SFTExample, TreeSpec
 from filesense_rl.solvers.grounded import VOCAB, grounded_policy
 from filesense_rl.solvers.oracle import oracle_response
 from filesense_rl.tasks.build import CONTENT, EPISODES, TaskRecord
@@ -62,6 +62,23 @@ def image_mode(task_id: str, share: float) -> bool:
     """Whether a content task's episode peeks in image mode (fixed by its id)."""
     h = int(hashlib.sha256(f"image:{task_id}".encode()).hexdigest()[:8], 16)
     return h < share * 0x1_0000_0000
+
+
+def image_texts(example: SFTExample, spec: TreeSpec, resolver: Resolver) -> dict[int, str]:
+    """What each image peek in `example` shows, as text (for the leak check): tool
+    message index -> the peeked file's text rendering."""
+    by_path = {f.path: f for f in spec.files}
+    out: dict[int, str] = {}
+    for i, m in enumerate(example.messages):
+        if m.role != "tool" or not any(p.type == "image" for p in m.content):
+            continue
+        call = example.messages[i - 1].tool_calls or []
+        args = call[0].function.arguments["args"] if call else []
+        f = by_path.get(args[0]) if args else None
+        preview = resolver(spec, f, False) if f is not None else None
+        if preview is not None:
+            out[i] = preview.text
+    return out
 
 
 def _one_shot(
@@ -130,15 +147,7 @@ def _episodes(
                 steps=e.steps,
                 score=e.score.reward,
             )
-            # What each image peek shows, as text, for the leak check.
-            by_path = {f.path: f for f in r.spec.files}
-            shown = {}
-            for i, s in enumerate(e.steps):
-                if s.image is not None and (f := by_path.get(s.argv[0])) is not None:
-                    preview = resolver(r.spec, f, False)
-                    if preview is not None:
-                        shown[3 + 2 * i] = preview.text
-            if leaks(ex, r.spec, VOCAB, shown):
+            if leaks(ex, r.spec, VOCAB, image_texts(ex, r.spec, resolver)):
                 out.append((r, None, "leak"))
                 continue
             out.append((r, ex, ""))
