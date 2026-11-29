@@ -1,0 +1,304 @@
+{
+ "family": "M",
+ "id": "5d2e4fccabd1f585",
+ "images": [],
+ "messages": [
+  {
+   "content": [
+    {
+     "text": "You organize files.",
+     "type": "text"
+    }
+   ],
+   "reasoning": null,
+   "role": "system",
+   "tool_call_id": null,
+   "tool_calls": null
+  },
+  {
+   "content": [
+    {
+     "text": "Tidy up.",
+     "type": "text"
+    }
+   ],
+   "reasoning": null,
+   "role": "user",
+   "tool_call_id": null,
+   "tool_calls": null
+  },
+  {
+   "content": [],
+   "reasoning": "I'll peek at it.",
+   "role": "assistant",
+   "tool_call_id": null,
+   "tool_calls": [
+    {
+     "function": {
+      "arguments": {
+       "args": [
+        "Downloads/scan0042.pdf"
+       ]
+      },
+      "name": "peek"
+     },
+     "id": "call_0",
+     "type": "function"
+    }
+   ]
+  },
+  {
+   "content": [
+    {
+     "text": "Form W-2 2023\n",
+     "type": "text"
+    }
+   ],
+   "reasoning": null,
+   "role": "tool",
+   "tool_call_id": "call_0",
+   "tool_calls": null
+  },
+  {
+   "content": [],
+   "reasoning": null,
+   "role": "assistant",
+   "tool_call_id": null,
+   "tool_calls": [
+    {
+     "function": {
+      "arguments": {
+       "args": [
+        "-p",
+        "--",
+        "Taxes/2023 taxes"
+       ]
+      },
+      "name": "mkdir"
+     },
+     "id": "call_1",
+     "type": "function"
+    }
+   ]
+  },
+  {
+   "content": [
+    {
+     "text": "(no output)",
+     "type": "text"
+    }
+   ],
+   "reasoning": null,
+   "role": "tool",
+   "tool_call_id": "call_1",
+   "tool_calls": null
+  },
+  {
+   "content": [],
+   "reasoning": "Move.",
+   "role": "assistant",
+   "tool_call_id": null,
+   "tool_calls": [
+    {
+     "function": {
+      "arguments": {
+       "args": [
+        "-n",
+        "-t",
+        "Taxes/2023 taxes",
+        "--",
+        "Downloads/scan0042.pdf"
+       ]
+      },
+      "name": "mv"
+     },
+     "id": "call_2",
+     "type": "function"
+    }
+   ]
+  },
+  {
+   "content": [
+    {
+     "text": "(no output)",
+     "type": "text"
+    }
+   ],
+   "reasoning": null,
+   "role": "tool",
+   "tool_call_id": "call_2",
+   "tool_calls": null
+  },
+  {
+   "content": [
+    {
+     "text": "done",
+     "type": "text"
+    }
+   ],
+   "reasoning": "All set.",
+   "role": "assistant",
+   "tool_call_id": null,
+   "tool_calls": null
+  }
+ ],
+ "score": 0.9,
+ "source": "oracle",
+ "task_id": "M.reorganize.x",
+ "tools": [
+  {
+   "function": {
+    "description": "List folders (GNU ls).",
+    "name": "ls",
+    "parameters": {
+     "properties": {
+      "args": {
+       "description": "The arguments, as on a command line, with paths relative to the home folder.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "args"
+     ],
+     "type": "object"
+    }
+   },
+   "type": "function"
+  },
+  {
+   "function": {
+    "description": "Search for files by name, type, size, or date (GNU find; read-only: no -exec or -delete).",
+    "name": "find",
+    "parameters": {
+     "properties": {
+      "args": {
+       "description": "The arguments, as on a command line, with paths relative to the home folder.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "args"
+     ],
+     "type": "object"
+    }
+   },
+   "type": "function"
+  },
+  {
+   "function": {
+    "description": "Show a file's size, permissions, and timestamps (GNU stat).",
+    "name": "stat",
+    "parameters": {
+     "properties": {
+      "args": {
+       "description": "The arguments, as on a command line, with paths relative to the home folder.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "args"
+     ],
+     "type": "object"
+    }
+   },
+   "type": "function"
+  },
+  {
+   "function": {
+    "description": "Show disk usage (GNU du).",
+    "name": "du",
+    "parameters": {
+     "properties": {
+      "args": {
+       "description": "The arguments, as on a command line, with paths relative to the home folder.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "args"
+     ],
+     "type": "object"
+    }
+   },
+   "type": "function"
+  },
+  {
+   "function": {
+    "description": "Make folders (GNU mkdir; -p makes parents).",
+    "name": "mkdir",
+    "parameters": {
+     "properties": {
+      "args": {
+       "description": "The arguments, as on a command line, with paths relative to the home folder.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "args"
+     ],
+     "type": "object"
+    }
+   },
+   "type": "function"
+  },
+  {
+   "function": {
+    "description": "Move or rename files and folders (GNU mv; -t DIR moves several into DIR).",
+    "name": "mv",
+    "parameters": {
+     "properties": {
+      "args": {
+       "description": "The arguments, as on a command line, with paths relative to the home folder.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "args"
+     ],
+     "type": "object"
+    }
+   },
+   "type": "function"
+  },
+  {
+   "function": {
+    "description": "Show what one file contains: a short text rendering, or a thumbnail. Takes exactly one path, and counts against the peek budget.",
+    "name": "peek",
+    "parameters": {
+     "properties": {
+      "args": {
+       "description": "The arguments, as on a command line, with paths relative to the home folder.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "args"
+     ],
+     "type": "object"
+    }
+   },
+   "type": "function"
+  }
+ ]
+}

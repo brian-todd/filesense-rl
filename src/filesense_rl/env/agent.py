@@ -32,15 +32,31 @@ from filesense_rl.schema import AnswerKey, EnvConfig, RewardConfig, StepResult, 
 class ToolCall:
     tool: str
     args: list[str]
+    why: str | None = None  # the rationale an SFT trajectory shows (not run)
 
 
 @dataclass(frozen=True)
 class Answer:
     text: str
+    why: str | None = None
 
 
 Action = ToolCall | Answer
 Policy = Callable[[list[StepResult]], Action]
+
+
+class Recorder:
+    """Wraps a policy and keeps every action it returns, in order (for rendering the
+    episode: one action per step, then the answer)."""
+
+    def __init__(self, policy: Policy) -> None:
+        self.policy = policy
+        self.actions: list[Action] = []
+
+    def __call__(self, steps: list[StepResult]) -> Action:
+        action = self.policy(steps)
+        self.actions.append(action)
+        return action
 
 
 @dataclass(frozen=True)
