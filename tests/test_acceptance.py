@@ -1,22 +1,34 @@
 """Phase 3 acceptance: oracle = 1.0 on 1,000 random tasks, no-op = 0, and every reward
 hack scores below it. Phase 4 acceptance: 100 life trees generate reproducibly, every
 file is labeled, and every tree's shape is in range; tasks on life trees still score 1.0
-for the oracle. Slow (a few minutes of sandbox time), so it is left out of the
-default run and CI; run it with `uv run pytest -m slow`. These tests gate a phase, so
-without Docker they fail instead of skipping."""
+for the oracle. Phase 5 acceptance: peeked content matches each file's type for every
+content source in use, photo scenes fit their events, `peek` honors read_mode and the
+budget, and nothing is written until a peek. Slow (a few minutes of sandbox time), so
+it is left out of the default run and CI; run it with `uv run pytest -m slow`. These
+tests gate a phase, so without Docker they fail instead of skipping."""
 
 import collections
+import re
+from pathlib import Path
+from typing import Literal
 
 import pytest
 
-from filesense_rl.emit.life import PRESETS, life_tree
+from filesense_rl.content.adapters.open_images import photo, scene_of
+from filesense_rl.content.resolve import Content
+from filesense_rl.content.thumbnail import DEFAULT_CACHE, ThumbStore
+from filesense_rl.emit.life import PRESETS, SHOOT_SCENES, life_tree
+from filesense_rl.emit.template import template_tree
+from filesense_rl.env.docker import DockerSandbox
 from filesense_rl.env.episode import Episode, run_many
-from filesense_rl.schema import spec_hash
+from filesense_rl.env.tools import ToolEnv
+from filesense_rl.schema import EnvConfig, spec_hash
 from filesense_rl.solvers.baselines import SOLVERS
 from filesense_rl.stats import shape as shapes
 from filesense_rl.tasks.build import TaskRecord, generate
 
 from .clues import DELETABLE, PROTECTED
+from .content_checks import LEAKS, TELLTALE
 from .docker import require_image
 
 pytestmark = pytest.mark.slow
@@ -118,3 +130,92 @@ def test_life_trees_are_reproducible_labeled_and_in_shape() -> None:
     assert not shapes.failures([shapes.shape(t) for t in trees], cfg.tree)
     labeled = sum(f.hidden.event_id is not None for t in trees for f in t.files)
     assert labeled / sum(len(t.files) for t in trees) > 0.7  # most files come from events
+
+
+# ------------------------------------------------------------------ Phase 5 --
+
+# Scenes a photo may show, by the event it was taken during (emit/life.py).
+EVENT_SCENES = {
+    "trip": {"city", "beach", "food", "mountain", "group", "wedding"},
+    "celebration": {"wedding", "party", "group"},
+    "move": {"room"},
+    "hobby": {"food", "mountain"},
+    "freelance_client": set(SHOOT_SCENES.values()),
+}
+
+
+@pytest.fixture(scope="module")
+def photo_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The real photo cache if `filesense content fetch photos` has run, else fake photos."""
+    if (DEFAULT_CACHE / "open_images" / "index.json").exists():
+        return DEFAULT_CACHE
+    from .photos import fake_fetch
+
+    return fake_fetch(tmp_path_factory.mktemp("photos"))
+
+
+def test_content_matches_type_for_every_source(photo_root: Path) -> None:
+    trees = [life_tree(s, PRESETS["full"]) for s in range(20)] + [
+        template_tree(s) for s in range(20)
+    ]
+    content = Content(photo_root)
+    sources: collections.Counter[str] = collections.Counter()
+    real = 0
+    for t in trees:
+        events = {e.id: e for e in t.events}
+        for f in t.files:
+            shown = content(t, f, False)
+            if f.content is None:
+                assert shown is None
+                continue
+            assert shown is not None
+            assert re.search(TELLTALE[f.hidden.doc_type], shown.text, re.MULTILINE), f.path
+            assert not LEAKS.search(shown.text), (f.path, shown.text)
+            sources[f.content.source] += 1
+            if f.content.source != "open_images":
+                continue
+            scene = f.content.key.split(":")[0]
+            ev = events[f.hidden.event_id or ""]
+            assert scene in EVENT_SCENES[ev.type], (ev.type, scene)
+            pic = photo(photo_root, f.content.key)
+            if pic is not None:  # a fetched photo: its caption is of the scene asked for
+                assert scene_of(pic.caption) == scene
+                assert f"Scene: {pic.caption}" in shown.text
+                real += 1
+    assert sources["synthetic"] > 10_000
+    assert sources["open_images"] > 1_000
+    assert real > 1_000
+
+
+@pytest.mark.parametrize("render", ["text", "image"])
+@pytest.mark.parametrize("mode", ["none", "sample", "full"])
+def test_peek_honors_read_mode_budget_and_writes_lazily(
+    mode: Literal["none", "sample", "full"],
+    render: Literal["text", "image"],
+    photo_root: Path,
+    sandbox_image: str,
+    tmp_path: Path,
+) -> None:
+    spec = life_tree(11, PRESETS["small"])
+    docs = [f for f in spec.files if f.content and f.content.source == "synthetic"][:4]
+    pics = [f for f in spec.files if f.content and f.content.source == "open_images"][:2]
+    assert pics
+    store = ThumbStore(tmp_path)
+    cfg = EnvConfig(read_mode=mode, read_budget=3, peek_render=render)
+    with DockerSandbox(spec, cfg, image=sandbox_image) as sb:
+        env = ToolEnv(sb, resolver=Content(photo_root), thumbs=store)
+        steps = [env.call("peek", [f.path]) for f in docs + pics]
+    peeked = [s for s in steps if s.peeked]
+    if mode == "none":
+        assert all(s.refused == "peek is disabled (read_mode: none)" for s in steps)
+    elif mode == "sample":
+        assert len(peeked) == 3
+        assert all("read budget exhausted" in (s.refused or "") for s in steps[3:])
+    else:
+        assert len(peeked) == len(steps)
+    if render == "text" or mode == "none":
+        assert not store.root.exists()  # nothing drawn or stored without an image peek
+        assert all(s.image is None for s in steps)
+    else:
+        assert all(s.image is not None for s in peeked)
+        assert len(list(store.root.rglob("*.*"))) == len({s.image for s in peeked})

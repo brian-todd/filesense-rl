@@ -4,8 +4,6 @@ import io
 import json
 from pathlib import Path
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 from PIL import Image
 
@@ -15,37 +13,7 @@ from filesense_rl.content.resolve import Content
 from filesense_rl.content.thumbnail import ThumbStore
 from filesense_rl.emit.life import PRESETS, life_tree
 
-CAPTIONS = [
-    "A bride and groom stand under an arch. Guests watch.",
-    "A birthday cake with candles sits on a table. Kids lean in.",
-    "Waves roll onto a sandy beach at sunset. A dog runs.",
-    "A plate of pasta with basil. A fork rests beside it.",
-    "A yellow race car on a track. The number 55 is on the door.",  # no scene
-    "Two hikers walk a mountain trail. Pines line the path.",
-    "A second wedding: the bride laughs. Confetti falls.",
-]
-
-
-def _jpeg(color: int, size: tuple[int, int] = (1200, 800)) -> bytes:
-    out = io.BytesIO()
-    Image.new("RGB", size, (color, 80, 160)).save(out, format="JPEG")
-    return out.getvalue()
-
-
-def _shard(path: Path, start: int) -> None:
-    rows = [
-        {
-            "image": {"bytes": _jpeg(40 * i), "path": None},
-            "ImageId": f"{start + i:016x}",
-            "OriginalURL": f"https://example.org/{start + i}.jpg",
-            "Author": f"author {i}",
-            "Title": "t",
-            "caption": cap,
-            "negatives": "",
-        }
-        for i, cap in enumerate(CAPTIONS)
-    ]
-    pq.write_table(pa.Table.from_pylist(rows), path)
+from .photos import CAPTIONS, shard
 
 
 @pytest.fixture
@@ -53,7 +21,7 @@ def fetched(tmp_path: Path) -> Path:
     src = tmp_path / "hub"
     src.mkdir()
     for i in range(2):
-        _shard(src / f"f{i}.parquet", 1000 * i)
+        shard(src / f"f{i}.parquet", 1000 * i)
 
     def download(filename: str, dest: Path) -> Path:
         out = dest / filename
@@ -109,7 +77,7 @@ def test_photo_peeks_reuse_the_fetched_file(fetched: Path) -> None:
 def test_refetch_drops_the_last_fetchs_photos(fetched: Path, tmp_path: Path) -> None:
     def download(filename: str, dest: Path) -> Path:
         out = dest / filename
-        _shard(out, 5000)  # different ImageIds, same images
+        shard(out, 5000)  # different ImageIds, same images
         return out
 
     store = ThumbStore(fetched)
@@ -159,7 +127,7 @@ def test_cli_fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> N
     def download(filename: str, dest: Path) -> Path:
         assert filename == "data/train_0-00000-of-00100.parquet"
         out = dest / "shard.parquet"
-        _shard(out, 0)
+        shard(out, 0)
         return out
 
     monkeypatch.setattr(open_images, "_download", download)
