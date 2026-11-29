@@ -21,7 +21,7 @@ from __future__ import annotations
 import posixpath
 import random
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from filesense_rl.env.agent import Answer, Policy, ToolCall
 from filesense_rl.fs.snapshot import state_from_spec
@@ -29,6 +29,7 @@ from filesense_rl.rewards.grouping import clusters
 from filesense_rl.rewards.verify import Outcome, initial_ids
 from filesense_rl.schema import (
     DirState,
+    Event,
     FileState,
     GroupingPayload,
     StepResult,
@@ -120,6 +121,26 @@ def _safe(name: str) -> str:
 
 def oracle_plan(r: TaskRecord) -> Plan:
     payload = _payload(r)
+    by_path = {f.path: f for f in r.spec.files}
+    titles: dict[str, str] = {}
+    for group in payload.groups:
+        for p in group:
+            if renamed(by_path[p]) and (t := title(by_path[p])) is not None:
+                titles[p] = t
+    return group_plan(r, payload.groups, lambda ev: describe(ev).removeprefix("my "), titles)
+
+
+def group_plan(
+    r: TaskRecord,
+    groups: list[list[str]],
+    name_for: Callable[[Event], str],
+    titles: Mapping[str, str],
+) -> Plan:
+    """Gather each group's files (`groups[i]`, some or all of the key's group i): into
+    its largest cluster when that cluster holds no other group and its path names the
+    event, else into a new `CATEGORY/name_for(event)` folder. Files in `titles` get that
+    title as their name. Every bundle must be wholly in or out of the groups."""
+    payload = _payload(r)
     paths = movable(r)
     group_of = {p: i for i, g in enumerate(payload.groups) for p in g}
     labels = {p: (str(group_of[p]) if p in group_of else None) for p in paths}
@@ -132,8 +153,10 @@ def oracle_plan(r: TaskRecord) -> Plan:
     by_path = {f.path: f for f in r.spec.files}
 
     moving: dict[str, str] = {}  # path -> destination folder
-    for i, group in enumerate(payload.groups):
-        ev_id = by_path[group[0]].hidden.event_id
+    for i, group in enumerate(groups):
+        if not group:
+            continue
+        ev_id = by_path[payload.groups[i][0]].hidden.event_id
         assert ev_id is not None
         ev = events[ev_id]
         counts = Counter(cluster_of[p] for p in group)
@@ -144,23 +167,17 @@ def oracle_plan(r: TaskRecord) -> Plan:
                 if not (p == home or p.startswith(home + "/")):
                     moving[p] = home
         else:
-            name = describe(ev).removeprefix("my ")
-            folder = f"{CATEGORY.get(ev.type, 'Other')}/{_safe(name)}"
+            folder = f"{CATEGORY.get(ev.type, 'Other')}/{_safe(name_for(ev))}"
             for p in group:
                 moving[p] = folder
-    # Give files that noise renamed their title back (a peek would show it).
-    for group in payload.groups:
-        for p in group:
-            if renamed(by_path[p]):
-                moving.setdefault(p, posixpath.dirname(p))
+    for p in titles:  # renamed in place unless the group moves it
+        moving.setdefault(p, posixpath.dirname(p))
     placer = _Placer(r.spec)
     out: Plan = {}
     for unit in _units(r, sorted(moving)):
         names = None
-        if len(unit) == 1 and renamed(by_path[unit[0]]):
-            t = title(by_path[unit[0]])
-            assert t is not None
-            names = [_safe(t) + posixpath.splitext(unit[0])[1]]
+        if len(unit) == 1 and unit[0] in titles:
+            names = [_safe(titles[unit[0]]) + posixpath.splitext(unit[0])[1]]
         out |= placer.place(unit, moving[unit[0]], names)
     return out
 

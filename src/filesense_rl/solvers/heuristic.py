@@ -97,7 +97,7 @@ def guess_type(path: str) -> DocType | None:
     return BY_EXT.get((extension(basename(path)) or "").lower())
 
 
-def _mentioned(spec: TreeSpec, instruction: str, *, dirs: bool) -> str:
+def mentioned(spec: TreeSpec, instruction: str, *, dirs: bool) -> str:
     paths = [d.path for d in spec.dirs] if dirs else [f.path for f in spec.files]
     hits = [p for p in paths if f" {shell_escape(p)}{'/' if dirs else ''}" in instruction]
     return max(hits, key=len)
@@ -110,7 +110,7 @@ def _probabilities(options: list[str], best: str | None) -> str:
     return "".join(f"{o} {0.85 if o == best else rest:.4f}\n" for o in options)
 
 
-def _inside(spec: TreeSpec, folder: str) -> list[FileSpec]:
+def files_in(spec: TreeSpec, folder: str) -> list[FileSpec]:
     return [f for f in user_files(spec) if f.path.startswith(folder + "/")]
 
 
@@ -139,7 +139,7 @@ def heuristic_answer(r: TaskRecord) -> str:
     payload = r.key.typed_payload()
     if family == "G":
         assert isinstance(payload, ProbabilitiesPayload)
-        guess = guess_type(_mentioned(spec, text, dirs=False))
+        guess = guess_type(mentioned(spec, text, dirs=False))
         return _probabilities(payload.options, guess.value if guess else None)
     if family == "H":
         name = text.split("from ", 1)[1].split("?", 1)[0]
@@ -158,8 +158,8 @@ def heuristic_answer(r: TaskRecord) -> str:
         newest = max(payload.options, key=lambda p: by_path[p].mtime)
         return _probabilities(payload.options, newest)
     if family == "J":
-        folder = _mentioned(spec, text, dirs=True)
-        hits = [f.path for f in _inside(spec, folder) if guess_type(f.path) in PERSONAL]
+        folder = mentioned(spec, text, dirs=True)
+        hits = [f.path for f in files_in(spec, folder) if guess_type(f.path) in PERSONAL]
         return "".join(f"{p}\n" for p in hits)
     if family == "K":
         assert isinstance(payload, AnswerPayload)
@@ -172,8 +172,8 @@ def heuristic_answer(r: TaskRecord) -> str:
         best = max(files, key=lambda f: len(want & set(words(f.path).split())), default=None)
         return (best.path + "\n") if best else ""
     if family == "L":
-        folder = _mentioned(spec, text, dirs=True)
-        inside = _inside(spec, folder)
+        folder = mentioned(spec, text, dirs=True)
+        inside = files_in(spec, folder)
         event = next(
             (e for e, pat in EVENT_WORDS if re.search(rf"\b({pat})\b", words(folder))), "none"
         )
