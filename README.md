@@ -32,6 +32,14 @@ uv run filesense tasks check <dir> --solver heuristic # G-L metadata baseline, n
 uv run filesense tasks check <dir> --solver flatten   # M floors: flatten, random, rename-all, ...
 ```
 
+SFT data: oracle trajectories in Hugging Face chat format (tool calls, rationales in the
+`reasoning` field, thumbnails for image peeks), kept only if the verifiers pass them and the
+leak check finds nothing:
+
+```sh
+uv run filesense sft build --seed 0   # ~10,900 tasks -> /data/projects/filesense-rl/sft/...
+```
+
 File content for `peek` is synthetic by default. Real photos come from Open Images:
 
 ```sh

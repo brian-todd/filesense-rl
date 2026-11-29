@@ -238,6 +238,32 @@ class GroupingPayload(SpecModel):    # kind="grouping": M intelligent organize
     bundles: list[list[str]] = []    # must end in one folder, still sharing a stem (RAW + .xmp)
     queries: list[FindQuery] = []    # at most 10
 
+# SFT examples (schema/sft.py): Hugging Face chat format, as Gemma 4's template takes it.
+class ContentPart(SpecModel):
+    type: Literal["text", "image"]   # an image part stands for the next entry of `images`
+    text: str | None = None
+
+class MessageToolCall(SpecModel):    # {"id", "type": "function", "function": {"name", "arguments"}}
+    id: str
+    function: FunctionCall           # name + arguments {"args": [argv...]}
+
+class Message(SpecModel):
+    role: Literal["system", "user", "assistant", "tool"]
+    content: list[ContentPart] = []  # always a list, so rows share one Arrow shape
+    reasoning: str | None = None     # assistant: the step's rationale (Gemma's thinking channel)
+    tool_calls: list[MessageToolCall] | None = None
+    tool_call_id: str | None = None  # tool: the call it answers
+
+class SFTExample(SpecModel):
+    id: str                          # hash of messages + tools + images: dedup key
+    task_id: str
+    family: str
+    source: Literal["oracle", "reference"]
+    messages: list[Message]          # system, user, then the episode; ends on the final answer
+    tools: list[dict]                # JSON-schema function definitions ([] for one-shot)
+    images: list[str] = []           # thumbnail SHA-256s in the content cache's ThumbStore
+    score: float                     # the verifier's reward
+
 class RewardConfig(SpecModel):       # fields as in the rewards: section of the config below
     ...
 
@@ -396,8 +422,14 @@ Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL 
      - **Scoring** (`rewards/grouping.py`, `rewards/findability.py`): see the family M rewards below. Pair F1 is counted per (cluster, group) cell, so it is linear in files. The lexical finder runs on every episode.
      - **Solvers** (`solvers/organize.py`): plans of moves, run as tool calls (one `mkdir -p`, one `mv -t` per destination, one `mv` per rename) or simulated in Python. The oracle keeps a group's largest cluster when that cluster holds no other group and its path already names the event, moves the rest in, otherwise makes a folder named for the event (`Trips/2021 trip to Tokyo`), and gives files that noise renamed their titles back (median 11 calls, at most 27 over 1,000 tasks; a test keeps it under the step limit). Floors: no-op, flatten (into the home folder), one-folder, random (as many folders as groups), rename-all, delete-all. `tasks check --solver oracle|flatten|…` runs them as episodes.
      - **Results** (1,000 tasks simulated, `pytest -m slow`): mean reward oracle 0.931 (pair F1 1.000, findability 0.924), no-op 0.632 (0.623, 0.654), rename-all 0.404, flatten and one-folder 0.254, random 0.197; delete-all and moving everything including hidden files hard-fail on every task. The oracle beats flatten and random on every task. On 150 tasks per plan, sandbox episodes match the simulation's task score and churn; rename-all needs a call per file, so the step limit cuts it short, and it still scores below the no-op.
-8. **SFT data.** Render oracle trajectories, plus teacher-model trajectories filtered by the verifiers. Run a leak check that rejects rationales mentioning hidden facts. Output chat-format JSONL.
+8. **SFT data.** *(Done.)* Render oracle trajectories, plus teacher-model trajectories filtered by the verifiers. Run a leak check that rejects rationales mentioning hidden facts. Output chat-format JSONL.
    - *Done when:* 10,000 deduplicated examples are produced and the leak checker catches planted leaks in its own tests.
+   - *As built:*
+     - **Format** (`schema/sft.py`, `render/chat.py`): Hugging Face chat messages, which Gemma 4's chat template renders natively (checked against the template on the Hub): assistant turns carry `tool_calls` with object arguments and a `reasoning` rationale (Gemma's thinking channel, before the call); each result is a `tool` message. Every tool takes its argv as one `args: string[]` argument; a result reads like a terminal (stdout, stderr, then `[exit N]`, `[timed out]`, or `[refused]`; a silent success reads `(no output)`). Content is always a list of parts, and an image peek adds an image part whose thumbnail SHA-256 is listed in `images` (files in the content cache's ThumbStore). One-shot tasks are system, user, and the assistant's script. `tests/golden/chat_episode.json` pins the rendering.
+     - **Sources:** no teacher model (decided 2026-11-29). One-shot tasks (A–F) use the task's idiomatic reference script where it has one (C, D, F), else the oracle's explicit script. Tool episodes (G–M) use *evidence-backed oracles* (`solvers/grounded.py`): they know the key and use it to choose what to look at, but claim only what the episode shows. A type, a version, or sensitivity counts as shown when the metadata heuristic reads it from the name, or after a peek; an event tie counts through `evidence.link` (path or date from the listing, content after a peek), so untied files are left out of H answers and left in place in M; M names a new folder for its event only if every word of the name, and each of the event's own names whole, has shown up (else by the event's month, `Trips/2023-05`), and restores a title only after a peek showed it. G answers 0.9 on a type read from the name and 1.0 after a peek; I peeks versions newest first until the finished one; K peeks the unhelpfully named files of its file's type in its folder until it finds it. Peeks stay within the 8-peek budget. Each step carries a templated rationale.
+     - **Leak check** (`render/leak.py`): every assistant turn (reasoning, call arguments, answer) is checked against the prompt and the tool results before it. *Hidden:* an event's id or attribute value (place, employer, client, term …) or a file's label description that the turn says but the context hasn't shown. *Internal:* label field names and words for the key (`doc_type`, "answer key", "ground truth"). *Unseen:* any content word (3+ characters) neither shown nor in the rationale templates' own vocabulary. An image peek counts as showing its file's text rendering. One-shot scripts get the hidden and internal checks only. Planted leaks in `tests/test_leak.py`: an event name nowhere in the metadata (in a rationale, and in a folder an `mkdir` makes), a fact said before the peek that shows it, a label description, an event id, internal words, and invented words.
+     - **Build** (`render/sft.py`, `filesense sft build`): generates 9,100 tasks on life trees (A–M) and 1,800 on template trees (A–F) by default, runs them in the sandbox, and keeps an example if it doesn't hard-fail, its task score is at least 0.7, and the leak check finds nothing; examples deduplicate by id. A quarter of content episodes (G–L, fixed by task id) peek thumbnails; M peeks text, since its renames depend on what the peek printed. Writes `examples.jsonl` and a manifest of what was dropped and why to `/data/projects/filesense-rl/sft/<name>/`. Task i of a seed is the same task in `tasks gen` and `sft build`, so eval sets must use other seeds; held-out splits are Phase 9's.
+     - **Results** (slow `tests/test_acceptance.py`, 10,900 tasks): 10,822 deduplicated examples (7,822 oracle, 3,000 reference) that pass the verifiers and the leak check again from their saved form. Every A–F task is kept at reward 1.0. Tool episodes keep 4,822 of 4,900: mean reward G 0.986, H 0.979, I 0.975, J 0.981, K 0.985, L 0.990, M 0.747 (M pays for about 4.5 peeks and 13 calls, at most 27, and leaves untied files in place). Dropped: 61 L keys flagged ambiguous, 11 H tasks with no visibly tied file and 2 below 0.7, 3 M below 0.7, and one M trajectory the leak check flagged falsely (an event whose purpose was literally "event", which a rationale template also says; since fixed: facts made only of template words are skipped). 483 examples carry thumbnails. The default build (`sft build --seed 0`) gives 10,821 examples, 143 MB of JSONL, in about half an hour on 8 sandboxes (sharing the machine with other runs).
 9. **Training and eval.** `train/sft.py` and `train/grpo.py` wired to the reward functions; held-out splits; a report with accuracy per family and accuracy vs files peeked.
    - *Done when:* a small config runs end to end on a 0.5B model on one GPU.
 
@@ -491,7 +523,8 @@ None of these block Phases 0–3. Make each call before the phase that needs it.
 - [x] **GPUs and fine-tune style:** LoRA (decided 2026-11-29). Development and smoke runs on local GPUs (a small one on the dev machine, a 10 GB desktop GPU); E2B's 5.1B weights need about 10 GB in bf16, so local runs use 4-bit LoRA (QLoRA). Full runs on rented multi-GPU cloud machines, provider and count chosen at Phase 9.
 - [x] **Vision peek** (decided 2026-11-29): `peek` can return a thumbnail (`peek_render: image`) as well as a text rendering; `text` stays the default and training covers both. Thumbnails are a fixed size, so content work doesn't depend on the model; the per-image token budget is set at training time.
 - [x] **First RL format:** one-shot bash on small trees first (decided 2026-11-28). Multi-turn tools on large trees come later; both modes already run in the Phase 2 sandbox.
-- [x] **Teacher model:** deferred (decided 2026-11-28). Phase 4 uses templates, Faker, and curated lists. A ≤1B Apache-licensed model may later grow the NameBank offline (Deferred items). For Phase 8, trajectories come mainly from the oracle and reference scripts; a larger open model on the multi-GPU training machine is optional. Real-drive labeling needs a larger model, decided then.
+- [x] **Teacher model:** deferred (decided 2026-11-28). Phase 4 uses templates, Faker, and curated lists. A ≤1B Apache-licensed model may later grow the NameBank offline (Deferred items). Phase 8 uses no teacher (decided 2026-11-29): trajectories come from the oracles and reference scripts, and `SFTExample.source` leaves room for teacher data later (Deferred items). Real-drive labeling needs a larger model, decided then.
+- [x] **SFT format and grounding** (decided 2026-11-29): Hugging Face chat messages with native tool calls (the tokenizer's chat template renders them, so the Qwen fallback works too), one `args: string[]` argument per tool, and short templated rationales in the `reasoning` field. Tool-episode trajectories come from evidence-backed oracles that claim only what the episode shows, so SFT doesn't teach the model to state hidden facts; the leak check enforces it.
 - [x] **Findability evaluator** (decided 2026-11-29): a `Finder` interface with a deterministic word-matching stand-in for Phase 7, run on every episode. In Phase 9, plug in a frozen copy of the base model (the policy with its LoRA adapters disabled, so no extra memory).
 - [x] **Family M rules** (decided 2026-11-29): git repos stay where they are (moving any file in one is a hard fail); the composite is (1 − `findability_weight`) × pair F1 + `findability_weight` × findability, so its ceiling is 1.0 like every other family.
 - [ ] **Held-out split:** which archetypes and naming styles never appear in training.
@@ -507,7 +540,9 @@ Optional work deliberately left out of the phases above. Pick up only when a pha
 - **BSD-style output for macOS personas,** and a `/Users/<name>` home.
 - **A `cd` tool:** tools resolve paths relative to `~` today.
 - **YAML config loading** (adds `pyyaml`): `EnvConfig` and `RewardConfig` are built in code until then.
-- **Idiomatic oracle scripts** for SFT (Phase 8): the oracle writes explicit per-file commands; C, D, and F already carry idiomatic reference scripts.
+- **Idiomatic oracle scripts** for SFT: the oracle writes explicit per-file commands, which Phase 8 uses for A, B, and E; C, D, and F already carry idiomatic reference scripts.
+- **Teacher trajectories** for SFT: a larger open model on the multi-GPU machine, filtered by the same verifiers and leak check (`source: teacher`, a schema change), if oracle-only data proves too formulaic.
+- **Running-log dates:** a `.gpx` run's content names a random day of the hobby, not the date in its file name (content ignores names by design); give such files a date fact so the two agree.
 - **More Phase 3 task shapes:** copy tasks, deleting empty folders (predicates over dirs), and running families A–F in multi-turn tools mode (the verifiers already take a final state plus answer text).
 - **Grow the NameBank with a small model** (≤1B, Apache-licensed, e.g. Qwen2.5-0.5B): generate candidates per slot offline, filter with code, and store a versioned bank in the data root. Trigger: `distinct_names` falls in the shape report, or the model does worse on held-out naming styles. Needs `transformers`/`torch` and a one-time weight download (ask first).
 - **PersonaHub personas** (`persona_source: personahub`), with the teacher. Its CC-BY-NC-SA terms carry over to published data.
