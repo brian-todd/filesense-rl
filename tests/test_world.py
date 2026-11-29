@@ -76,7 +76,8 @@ def test_names_are_safe_path_components() -> None:
     made = [bank.person(), bank.company(), bank.school(), bank.clinic(), bank.artist()]
     made += [bank.home_city(), bank.job_title(), bank.project(), bank.title()]
     for _ in range(200):
-        made += [bank.company(), bank.artist()]
+        made += [bank.company(), bank.artist(), bank.bank(), bank.card(), bank.carrier()]
+        made += [bank.utility(bank.home_city())]
     for name in made:
         assert name == clean(name)
         assert "/" not in name

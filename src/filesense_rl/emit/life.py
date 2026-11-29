@@ -8,6 +8,10 @@ caches, temp and lock files, partial downloads, __pycache__, and "name (1)" copi
 
 Noise (noise/apply.py) then renames, re-dates, and duplicates some user files.
 
+Monthly paperwork (bank and credit card statements, utility and phone bills) is
+background too: it belongs to accounts, not events. A tidy persona files it by account
+and year; a messy one leaves it in Downloads under the issuer's download name.
+
 Tidiness decides placement: a tidy persona files an event's documents under a home
 such as Documents/Taxes/2024/; a messy one leaves them in Downloads, Desktop, or the
 Documents root.
@@ -93,6 +97,28 @@ MODULE_HEADS = (
 MODULE_TAILS = ("", "_utils", "_models", "_service", "_client", "_store", "_handlers", "_views")
 SIZES = {"NEF": (25 * MB, 60 * MB), "ARW": (24 * MB, 60 * MB), "CR3": (28 * MB, 60 * MB)}
 MESSY = ("Downloads", "Downloads", "Desktop", "Documents")
+REDOWNLOAD_RATE = 0.08  # messy statements downloaded twice ("name (1).pdf")
+
+# Monthly accounts: (kind, chance the persona has one, doc_type, tidy file word,
+# the issuer's download-name patterns; {d} is the closing date, {n} a random number).
+ACCOUNTS: tuple[tuple[str, float, DocType, str, tuple[str, ...]], ...] = (
+    (
+        "bank",
+        1.0,
+        DocType.BANK_STATEMENT,
+        "statement",
+        ("eStmt_{d:%Y-%m-%d}", "Statement_{d:%m%y}", "{d:%m%d%Y}_statement", "{d:%Y%m%d}-stmt"),
+    ),
+    (
+        "card",
+        0.8,
+        DocType.CREDIT_CARD_STATEMENT,
+        "statement",
+        ("Statement Closing {d:%Y-%m-%d}", "{d:%Y-%m-%d}_card_statement", "eStatement_{d:%b%Y}"),
+    ),
+    ("utility", 0.7, DocType.INVOICE, "bill", ("bill_{d:%Y-%m}", "{d:%Y%m%d}_statement")),
+    ("phone", 0.6, DocType.INVOICE, "bill", ("invoice_{n}", "Bill_{d:%b_%Y}", "{n}-{d:%m%y}")),
+)
 
 
 def _dt(d: date) -> datetime:
@@ -668,12 +694,76 @@ class LifeBuilder(TreeBuilder):
 
     # ------------------------------------------------------------- background --
 
+    def account(self, kind: str) -> str:
+        if kind == "bank":
+            return self.names.bank()
+        if kind == "card":
+            return self.names.card()
+        if kind == "utility":
+            return self.names.utility(self.owner.home_city)
+        return self.names.carrier()
+
+    def finance(self, k: int) -> None:
+        """Up to `k` monthly statements and bills, sampled over each account's life."""
+        rng = self.rng
+        first = min((e.start for e in self.events), default=self.now.date())
+        months = [
+            (y, m)
+            for y in range(first.year, self.now.year + 1)
+            for m in range(1, 13)
+            if (y, m) >= (first.year, first.month)
+        ]
+        slots = []
+        for kind, chance, dt, word, patterns in ACCOUNTS:
+            if rng.random() >= chance:
+                continue
+            name = self.account(kind)
+            opened = rng.randrange(len(months)) if kind != "bank" else 0
+            day = rng.randint(1, 28)  # the statement closing day
+            tidy = self.tidy()
+            pattern = rng.choice(patterns)
+            for y, m in months[opened:]:
+                when = datetime(y, m, day, tzinfo=UTC) + timedelta(
+                    days=rng.randint(1, 12), seconds=rng.randint(7 * 3_600, 23 * 3_600)
+                )
+                if when < self.now:
+                    slots.append((name, dt, word, tidy, pattern, date(y, m, day), when))
+        for name, dt, word, tidy, pattern, closing, when in sorted(
+            rng.sample(slots, min(k, len(slots)))
+        ):
+            label = f"{dt.value}: {name} {closing:%Y-%m}"
+            size = self.size("pdf", 0.4)
+            if tidy:
+                folder = f"Documents/Finance/{name}/{closing.year}"
+                self.add_named(
+                    folder,
+                    f"{closing:%Y-%m} {word}",
+                    "pdf",
+                    when,
+                    dt,
+                    size=size,
+                    sensitivity="financial",
+                    description=label,
+                )
+                continue
+            stem = pattern.format(d=closing, n=rng.randint(10**8, 10**9 - 1))
+            path = f"Downloads/{stem}.pdf"
+            added = self.add(path, size, when, dt, sensitivity="financial", description=label)
+            if added and rng.random() < REDOWNLOAD_RATE:
+                self.duplicate(path)
+
     def background(self, k: int) -> None:
         self.ssh()
         self.dotfiles()
         rng = self.rng
         dev = self.persona.archetype == "developer"
-        shares = {"downloads": 0.55, "cache": 0.2, "desktop": 0.15, "logs": 0.1 if dev else 0.0}
+        shares = {
+            "downloads": 0.5,
+            "finance": 0.1,
+            "cache": 0.2,
+            "desktop": 0.15,
+            "logs": 0.1 if dev else 0.0,
+        }
         areas = [a for a, w in shares.items() if w > 0]
         picks = rng.choices(areas, [shares[a] for a in areas], k=max(0, k))
         for area in areas:

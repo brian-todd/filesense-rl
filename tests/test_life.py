@@ -1,6 +1,7 @@
 """The life generator: deterministic, sized and shaped by config, labeled at creation."""
 
 import collections
+import re
 
 import pytest
 
@@ -30,10 +31,10 @@ def test_pinned_output() -> None:
     # Faker upgrades can change names too; uv.lock pins it.
     assert GENERATOR_VERSION == "life-2"
     assert spec_hash(life_tree(0, SMALL)) == (
-        "b5b14bcb47d19ad191105920617b392d0bb0eb6f7d00213d2b0cd62aed1f71dc"
+        "ddf4d7e5502be24bbfe464f96d01264940bbf78a39e6d9f4b3ed04e13c2dbb63"
     )
     assert spec_hash(life_tree(0, FULL)) == (
-        "678612b90d01b5243598d9a1a170da5495952d9855da683efafb02f746a6cf05"
+        "4355c96ea78ca9f58802a1abea4ae93bc4b819ecc31d6ea85b2cb63af3471d05"
     )
 
 
@@ -94,7 +95,13 @@ def test_version_families_have_one_final(full: list[TreeSpec]) -> None:
 
 def test_specific_types_show_up(small: list[TreeSpec]) -> None:
     seen = collections.Counter(f.hidden.doc_type for t in small for f in t.files)
-    for dt in (DocType.ESSAY, DocType.CONTRACT, DocType.MEDICAL_RECORD):
+    for dt in (
+        DocType.ESSAY,
+        DocType.CONTRACT,
+        DocType.MEDICAL_RECORD,
+        DocType.BANK_STATEMENT,
+        DocType.CREDIT_CARD_STATEMENT,
+    ):
         assert seen[dt] > 0, dt
     for t in small:
         for f in t.files:
@@ -102,6 +109,30 @@ def test_specific_types_show_up(small: list[TreeSpec]) -> None:
                 assert f.hidden.doc_type == DocType.ESSAY
             if f.hidden.doc_type == DocType.MEDICAL_RECORD:
                 assert f.hidden.sensitivity == "medical"
+
+
+MONTHLY = re.compile(r"^(bank_statement|credit_card_statement|invoice): (.+) (\d{4})-(\d{2})$")
+
+
+def test_monthly_paperwork_is_background_and_dated(full: list[TreeSpec]) -> None:
+    tidy = messy = 0
+    for t in full:
+        for f in t.files:
+            m = MONTHLY.match(f.hidden.description)
+            if not m:
+                continue
+            account, year, month = m[2], int(m[3]), int(m[4])
+            assert f.hidden.event_id is None
+            assert f.hidden.sensitivity == "financial"
+            assert (f.mtime.year, f.mtime.month) >= (year, month)  # downloaded after closing
+            if f.path.startswith("Documents/Finance/"):
+                assert f.path.split("/")[2:4] == [account, str(year)]
+                tidy += 1
+            else:
+                assert f.path.startswith("Downloads/")
+                messy += 1
+    assert tidy > 0
+    assert messy > 0
 
 
 def test_bundles_stay_together(full: list[TreeSpec]) -> None:

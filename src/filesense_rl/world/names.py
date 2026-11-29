@@ -148,6 +148,9 @@ MEDICAL = (
     "knee MRI",
 )
 CLINICS = ("Family Medicine", "Dental", "Clinic", "Health", "Eye Care", "Orthopedics")
+CARD_PRODUCTS = ("Rewards Card", "Cash Back Card", "Travel Card", "Platinum Card")
+UTILITIES = ("Power", "Electric", "Water", "Gas & Electric", "Energy")
+CARRIERS = ("Wireless", "Mobile", "Telecom", "Broadband")
 MUSIC_WORDS = (
     "Night",
     "River",
@@ -251,6 +254,25 @@ class NameBank:
 
     def clinic(self) -> str:
         return clean(f"{self._fake().last_name()} {self.rng.choice(CLINICS)}")
+
+    # Accounts that send monthly paperwork.
+    def bank(self) -> str:
+        f = self._fake()
+        r = self.rng.random()
+        if r < 1 / 3:
+            return clean(f"First {f.city()} Bank")
+        if r < 2 / 3:
+            return clean(f"{f.last_name()} Savings Bank")
+        return clean(f"{f.city()} Credit Union")
+
+    def card(self) -> str:
+        return clean(f"{self._fake().last_name()} {self.rng.choice(CARD_PRODUCTS)}")
+
+    def utility(self, city: str) -> str:
+        return clean(f"{city} {self.rng.choice(UTILITIES)}")
+
+    def carrier(self) -> str:
+        return clean(f"{self._fake().last_name()} {self.rng.choice(CARRIERS)}")
 
     # Places.
     def home_city(self) -> str:
