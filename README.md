@@ -46,3 +46,10 @@ build` (it pulls a pinned Debian base); `uv run filesense sandbox gc` removes le
 
 This repository contains code and `(source, key)` pointers only, never third-party file contents.
 Check each source's license before publishing any generated data.
+
+## License
+
+FileSense is non-commercial research software, licensed under the
+[PolyForm Noncommercial License 1.0.0](LICENSE.md): use, change, and share it for research,
+study, and other non-commercial purposes. Data sources keep their own terms; see
+[DATA_LICENSES.md](DATA_LICENSES.md).

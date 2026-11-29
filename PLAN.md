@@ -420,7 +420,7 @@ Tree shape (file sizes, folder depth, files per folder) is calibrated against th
 
 The repo can be public because it publishes code and pointers, never third-party contents. I'm not a lawyer; check each source's terms before you publish any generated data.
 
-- **Code license:** pick Apache-2.0 or MIT for your own code. State in the README that the project is non-commercial research.
+- **Code license:** PolyForm Noncommercial 1.0.0 (`LICENSE.md`); the README says the project is non-commercial research.
 - **`DATA_LICENSES.md`:** one entry per source with its license, citation, and exactly how the project uses it (seed text, content pointer, distribution statistics).
 - **Keep generated data out of the repo:** caches, downloaded datasets, materialized trees, LLM response caches, and checkpoints live in `/data/projects/filesense-rl`. A repo-local `data/` is gitignored, and CI fails if anything under it is tracked.
 - **Published generated data (if any):** release only the synthetic parts: tree specs, tasks, answer keys, and pointers as `(source, key)`. Don't include content bytes, OCR text, or captions. Data derived from PersonaHub carries its non-commercial share-alike terms.
@@ -441,16 +441,16 @@ The verifiers are the product: if they're wrong, the model learns the wrong thin
 - **Sandbox escape tests:** writing outside the root, network access, symlinks pointing out of the root, and runaway processes are all blocked.
 - **Golden rendering tests:** listings and tool outputs match checked-in fixtures, so prompt formats never drift silently between data generations.
 - **Leak checker tests:** planted rationales that mention hidden facts (an event name that appears nowhere in the metadata, say) must be caught.
-- **Smoke training:** a manual script runs 50 GRPO steps on a 0.5B model and confirms reward goes up. Too slow for CI.
+- **Smoke training:** a manual script runs 50 GRPO steps with 4-bit LoRA on the 10 GB desktop GPU (Gemma 4 E2B if it fits, else a smaller stand-in) and confirms reward goes up. Too slow for CI.
 
 ## Open decisions
 
 None of these block Phases 0–3. Make each call before the phase that needs it.
 
-- [ ] **Project name.** "FileSense" is a placeholder.
-- [ ] **Code license:** Apache-2.0 or MIT. Not chosen yet; no LICENSE file until then.
+- [x] **Project name:** FileSense (decided 2026-11-29).
+- [x] **Code license:** PolyForm Noncommercial 1.0.0 (decided 2026-11-29): source-available for research and other non-commercial use. Data sources keep their own terms (`DATA_LICENSES.md`).
 - [x] **Base model:** `google/gemma-4-E2B-it` (decided 2026-11-29). Apache-2.0; text, image, and audio in; native tool calling; a per-image token budget of 70, 140, 280, 560, or 1,120; 128K context; TRL supports fine-tuning it, including images returned by tools. It is 2.3B effective but 5.1B with its per-layer embeddings, which all load for training. `google/gemma-4-E4B-it` (4.5B effective) is the step up if E2B is too weak; `Qwen/Qwen3-VL-2B-Instruct` (Apache-2.0) is the fallback.
-- [ ] **GPUs and fine-tune style:** how many GPUs, and LoRA vs full fine-tune. Needed by Phase 9.
+- [x] **GPUs and fine-tune style:** LoRA (decided 2026-11-29). Development and smoke runs on local GPUs (a small one on the dev machine, a 10 GB desktop GPU); E2B's 5.1B weights need about 10 GB in bf16, so local runs use 4-bit LoRA (QLoRA). Full runs on rented multi-GPU cloud machines, provider and count chosen at Phase 9.
 - [x] **Vision peek** (decided 2026-11-29): `peek` can return a thumbnail (`peek_render: image`) as well as a text rendering; `text` stays the default and training covers both. Thumbnails are a fixed size, so content work doesn't depend on the model; the per-image token budget is set at training time.
 - [x] **First RL format:** one-shot bash on small trees first (decided 2026-11-28). Multi-turn tools on large trees come later; both modes already run in the Phase 2 sandbox.
 - [x] **Teacher model:** deferred (decided 2026-11-28). Phase 4 uses templates, Faker, and curated lists. A ≤1B Apache-licensed model may later grow the NameBank offline (Deferred items). For Phase 8, trajectories come mainly from the oracle and reference scripts; a larger open model on the multi-GPU training machine is optional. Real-drive labeling needs a larger model, decided then.

@@ -3,6 +3,8 @@ name = "filesense-rl"
 version = "0.1.0"
 description = "Synthetic personal filesystems with hidden ground truth, for training small models to reason about files."
 readme = "README.md"
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE.md"]
 authors = [
     { name = "Brian Todd", email = "20519009+brian-todd@users.noreply.github.com" }
 ]
