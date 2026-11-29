@@ -253,3 +253,111 @@ def test_read_only_tasks() -> None:
     assert (litter.hard_fail, litter.side_effects) == (None, 1)
     gone = run(k, sim().rm("Downloads/x.crdownload").outcome("Downloads/a.pdf\n"))
     assert gone.hard_fail is not None  # read-only: even deletable files must stay
+
+
+# ------------------------------------------------- content inference kinds ----
+
+
+def text(t: str) -> Outcome:
+    return sim().outcome(t)
+
+
+def test_f_beta_weighs_recall() -> None:
+    want = ["Downloads/a.pdf", "Downloads/b.pdf"]
+    f2 = key("set", {"answer": want, "answer_type": "path", "beta": 2.0}, [])
+    missed = run(f2, text("Downloads/a.pdf\n")).reward  # p=1, r=1/2
+    extra = run(f2, text("Downloads/a.pdf\nDownloads/b.pdf\nlink\nDocuments/notes.md\n")).reward
+    assert missed == pytest.approx(5 * 0.5 / (4 + 0.5))
+    assert extra == pytest.approx(5 * 0.5 / (4 * 0.5 + 1))
+    assert extra > missed  # an extra file costs less than a missed one
+
+
+def test_folder_credit() -> None:
+    k = key(
+        "exact",
+        {"answer": ["Downloads/a.pdf"], "answer_type": "path", "folder_credit": 0.5},
+        [],
+    )
+    assert run(k, text("Downloads/a.pdf\n")).reward == 1.0
+    assert run(k, text("Downloads/b.pdf\n")).reward == 0.5
+    assert run(k, text("Documents/notes.md\n")).reward == 0.0
+    assert run(k, text("Downloads/nope.pdf\n")).reward == 0.0  # must be a real file
+    assert run(k, text("Downloads/b.pdf\nDownloads/setup.dmg\n")).reward == 0.0
+
+
+LABELS = key(
+    "probabilities",
+    {
+        "options": ["invoice", "receipt", "bank_statement", "letter"],
+        "answer": "receipt",
+        "answer_type": "label",
+    },
+    [],
+)
+
+
+@pytest.mark.parametrize(
+    ("reply", "want"),
+    [
+        ("receipt\n", 1.0),
+        ("Receipts\n", 1.0),
+        ("Receipt 1.0\n", 1.0),
+        ("invoice\n", 0.0),
+        ("receipt: 0.5\ninvoice: 0.5\n", 0.75),
+        ("- receipt 50%\n- Bank statement 50%\n", 0.75),
+        ("receipt 2\ninvoice 2\n", 0.75),  # rescaled to sum to 1
+        ("receipt 0.5\nsomething else 0.5\n", 0.75),  # unknown labels count as wrong
+        ("invoice 0.25\nreceipt 0.25\nbank_statement 0.25\nletter 0.25\n", 1 - 0.75 / 2),
+        ("no idea\n", 0.0),
+        ("", 0.0),
+    ],
+)
+def test_probability_scores(reply: str, want: float) -> None:
+    assert run(LABELS, text(reply)).task_score == pytest.approx(want)
+
+
+def test_probabilities_over_paths() -> None:
+    k = key(
+        "probabilities",
+        {
+            "options": ["Downloads/a.pdf", "Downloads/b.pdf"],
+            "answer": "Downloads/b.pdf",
+            "answer_type": "path",
+        },
+        [],
+    )
+    assert run(k, text("~/Downloads/b.pdf\n")).task_score == 1.0
+    assert run(k, text("Downloads/a.pdf 0.2\n'Downloads/b.pdf' 0.8\n")).task_score == (
+        pytest.approx(1 - (0.04 + 0.04) / 2)
+    )
+
+
+FIELDS = key(
+    "fields",
+    {"event_type": "trip", "years": [2022, 2023], "doc_types": ["photo", "receipt"]},
+    [],
+)
+
+
+@pytest.mark.parametrize(
+    ("reply", "want"),
+    [
+        ("event: trip\nyears: 2022-2023\ntypes: photo, receipt\n", 1.0),
+        ("Event type: Trip\nSpan: 2022 to 2023\nDoc types: receipt and photo\n", 1.0),
+        ("event: move\nyears: 2022\ntypes: photo\n", (0 + 0.5 + 2 / 3) / 3),
+        ("event: trip\nyears: 2019-2020\ntypes: invoice\n", 1 / 3),
+        ("types: photo, receipt, invoice\n", (0 + 0 + 0.8) / 3),
+        ("it's a trip folder\n", 0.0),
+    ],
+)
+def test_fields_scores(reply: str, want: float) -> None:
+    assert run(FIELDS, text(reply)).task_score == pytest.approx(want)
+
+
+def test_fields_without_an_event() -> None:
+    k = key("fields", {"event_type": None, "years": [2024, 2024], "doc_types": ["invoice"]}, [])
+    for reply in (
+        "event: none\nyears: 2024\ntypes: invoice\n",
+        "event: no event\nyears: 2024\ntypes: invoices\n",
+    ):
+        assert run(k, text(reply)).task_score == 1.0

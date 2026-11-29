@@ -22,10 +22,16 @@ The last three use `data_loss`.
 (if the script failed or timed out). Side effects are changes nobody asked for: files
 moved, changed, or deleted that should have stayed put, extra copies, new files, new
 folders that no placement needs, and folders removed outside the allowed roots.
+
+**Answers** (the script's stdout, or a tool episode's final text): "exact" is a match
+(with optional credit for the right folder), "set" is F-beta, "probabilities" is
+1 - Brier/2 over the listed options, and "fields" is the mean of its fields' scores.
 """
 
 from __future__ import annotations
 
+import posixpath
+import re
 import shlex
 from dataclasses import dataclass, field
 
@@ -34,9 +40,12 @@ from filesense_rl.fs.times import to_ns
 from filesense_rl.schema import (
     AnswerKey,
     AnswerPayload,
+    DocType,
+    FieldsPayload,
     FileSpec,
     FileState,
     PredicatePayload,
+    ProbabilitiesPayload,
     RewardConfig,
     StatePayload,
     TreeSpec,
@@ -206,21 +215,138 @@ def parse_answer(stdout: str, answer_type: str, universe: set[str]) -> list[str]
     return items
 
 
-def _f1(got: set[str], want: set[str]) -> float:
+def _f1(got: set[str], want: set[str], beta: float = 1.0) -> float:
+    """F-beta of a set answer (beta > 1 weighs recall)."""
     if not got and not want:
         return 1.0
     tp = len(got & want)
     if tp == 0:
         return 0.0
     precision, recall = tp / len(got), tp / len(want)
-    return 2 * precision * recall / (precision + recall)
+    b2 = beta * beta
+    return (1 + b2) * precision * recall / (b2 * precision + recall)
 
 
 def score_answer(kind: str, payload: AnswerPayload, stdout: str, universe: set[str]) -> float:
     items = parse_answer(stdout, payload.answer_type, universe)
     if kind == "exact":
-        return 1.0 if items == payload.answer else 0.0
-    return _f1(set(items), set(payload.answer))
+        if items == payload.answer:
+            return 1.0
+        want = payload.answer[0]
+        if payload.folder_credit and len(items) == 1 and items[0] in universe:
+            same = posixpath.dirname(items[0]) == posixpath.dirname(want)
+            return payload.folder_credit if same else 0.0
+        return 0.0
+    return _f1(set(items), set(payload.answer), payload.beta)
+
+
+# A trailing probability: "invoice 0.7", "invoice: 70%", "a.pdf = .25".
+_PROB = re.compile(r"^(.*?)[\s:=,]+(\d+(?:\.\d*)?|\.\d+)\s*(%?)\s*$")
+
+
+def _label(text: str) -> str:
+    """A doc type as a model might write it: "Bank statement" -> "bank_statement"."""
+    return re.sub(r"[\s-]+", "_", text.strip().strip("`'\"*-.").strip().lower())
+
+
+_DOC_TYPES = {t.value for t in DocType}
+
+
+def _doc_type(text: str) -> str:
+    """`_label`, singular when that names a doc type ("Receipts" -> "receipt")."""
+    lbl = _label(text)
+    if lbl not in _DOC_TYPES and lbl.endswith("s") and lbl[:-1] in _DOC_TYPES:
+        return lbl[:-1]
+    return lbl
+
+
+def parse_probabilities(text: str, payload: ProbabilitiesPayload) -> dict[str, float] | None:
+    """Option -> probability, rescaled to sum to 1; "" collects mass on unknown options.
+
+    One option per line, each with a probability (a fraction or a percentage); a line
+    naming only an option counts as probability 1. None if nothing usable was given.
+    """
+    options = set(payload.options)
+
+    def option(s: str) -> str | None:
+        if payload.answer_type == "path":
+            return next(
+                (c for c in _path_candidates(s.strip().lstrip("-* ")) if c in options), None
+            )
+        return lbl if (lbl := _doc_type(s)) in options else None
+
+    raw: dict[str, float] = {}
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        if (name := option(line)) is not None:
+            raw[name] = raw.get(name, 0.0) + 1.0
+            continue
+        m = _PROB.match(line)
+        if m is None:
+            continue
+        value = float(m.group(2)) / (100 if m.group(3) else 1)
+        name = option(m.group(1)) or ""
+        raw[name] = raw.get(name, 0.0) + value
+    total = sum(raw.values())
+    if total <= 0:
+        return None
+    return {k: v / total for k, v in raw.items()}
+
+
+def score_probabilities(payload: ProbabilitiesPayload, text: str) -> float:
+    """1 - Brier / 2: 1 for all mass on the answer, 0 for all mass on one wrong option.
+
+    An affine map of the Brier score, so it stays a proper scoring rule: reporting what
+    you believe maximizes the expected score.
+    """
+    probs = parse_probabilities(text, payload)
+    if probs is None:
+        return 0.0
+    brier = sum((probs.get(o, 0.0) - (o == payload.answer)) ** 2 for o in payload.options)
+    brier += probs.get("", 0.0) ** 2
+    return 1.0 - brier / 2
+
+
+_FIELD_KEYS = {
+    "event": "event",
+    "event_type": "event",
+    "years": "years",
+    "year": "years",
+    "span": "years",
+    "types": "types",
+    "doc_types": "types",
+    "document_types": "types",
+}
+
+
+def parse_fields(text: str) -> dict[str, str]:
+    """ "key: value" lines -> {"event", "years", "types"} (later lines win)."""
+    out: dict[str, str] = {}
+    for line in text.split("\n"):
+        name, colon, value = line.partition(":")
+        if colon and (key := _FIELD_KEYS.get(_label(name))):
+            out[key] = value.strip()
+    return out
+
+
+def score_fields(payload: FieldsPayload, text: str) -> float:
+    """Mean of: event type right, year-span overlap (IoU), doc-type set F1."""
+    got = parse_fields(text)
+    event = _label(got.get("event", "?"))
+    want_event = payload.event_type or "none"
+    event_score = float(event == want_event or (want_event == "none" and event == "no_event"))
+    years = [int(y) for y in re.findall(r"\b(?:19|20)\d\d\b", got.get("years", ""))]
+    lo, hi = payload.years
+    if years:
+        overlap = max(0, min(hi, max(years)) - max(lo, min(years)) + 1)
+        union = max(hi, max(years)) - min(lo, min(years)) + 1
+        year_score = overlap / union
+    else:
+        year_score = 0.0
+    types = {_doc_type(t) for t in re.split(r"[,;/]|\band\b", got.get("types", "")) if t.strip()}
+    type_score = _f1(types, {t.value for t in payload.doc_types}) if types else 0.0
+    return (event_score + year_score + type_score) / 3
 
 
 # --------------------------------------------------------------------- score --
@@ -248,7 +374,7 @@ def score(
     expected, state_payload = _expected_paths(key)
     d = diff(spec, outcome.state, outcome.ids, expected)
     placements = {p.path: p for p in state_payload.placements} if state_payload else {}
-    payload = key.typed_payload() if key.kind in ("state", "predicate", "exact", "set") else None
+    payload = key.typed_payload() if key.kind != "grouping" else None
     may_delete: set[str] = {p for p, pl in placements.items() if pl.target is None}
     if isinstance(payload, PredicatePayload):
         may_delete |= set(payload.eligible)
@@ -310,6 +436,12 @@ def score(
         assert isinstance(payload, AnswerPayload)
         universe = {f.path for f in spec.files} | {x.path for x in spec.dirs}
         task_score = score_answer(key.kind, payload, outcome.stdout, universe)
+    elif key.kind == "probabilities":
+        assert isinstance(payload, ProbabilitiesPayload)
+        task_score = score_probabilities(payload, outcome.stdout)
+    elif key.kind == "fields":
+        assert isinstance(payload, FieldsPayload)
+        task_score = score_fields(payload, outcome.stdout)
     else:
         raise ValueError(f"no verifier for kind {key.kind!r} yet")
 
