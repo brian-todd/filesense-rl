@@ -15,7 +15,7 @@ from pathlib import Path
 
 from filesense_rl.content.adapters import open_images
 from filesense_rl.content.synthetic import render_text
-from filesense_rl.content.thumbnail import DEFAULT_CACHE, page_png
+from filesense_rl.content.thumbnail import DEFAULT_CACHE, page_png, page_text
 from filesense_rl.schema import FileSpec, TreeSpec
 
 
@@ -57,3 +57,17 @@ class Content:
             return None
         png = page_png(text) if image and p.render in ("image", "both") else None
         return Preview(text, png)
+
+
+def peek_shows(resolver: Resolver, spec: TreeSpec, f: FileSpec, image: bool) -> str | None:
+    """The text a peek of `f` shows, None if it has no preview. A text peek shows the
+    rendering; an image peek of a page shows only the lines drawn on it, and a photo's
+    thumbnail shows no text at all (its date and caption stay in the rendering)."""
+    preview = resolver(spec, f, image)
+    if preview is None:
+        return None
+    if preview.image is None:
+        return preview.text  # printed as text, image mode or not
+    if f.content is not None and f.content.source == "synthetic":
+        return page_text(preview.text)
+    return ""

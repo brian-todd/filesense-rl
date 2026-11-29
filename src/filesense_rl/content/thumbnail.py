@@ -28,20 +28,32 @@ def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default(size=size)
 
 
+def _layout(text: str) -> list[tuple[int, int, str]]:
+    """Where each wrapped line of a page goes: (y, point size, text), only what fits."""
+    out = []
+    y = MARGIN
+    for i, line in enumerate(text.rstrip("\n").split("\n")):
+        size = TITLE_PT if i == 0 else BODY_PT
+        for part in textwrap.wrap(line, WRAP) or [""]:
+            if y > PAGE[1] - MARGIN:
+                break
+            out.append((y, size, part))
+            y += size + 6
+        y += 6 if i == 0 else 0
+    return out
+
+
+def page_text(text: str) -> str:
+    """The part of `text` a page drawing of it shows (long text runs off the page)."""
+    return "".join(f"{part}\n" for _y, _size, part in _layout(text))
+
+
 def page_png(text: str) -> bytes:
     """`text` drawn as a page: the first line as a heading, the rest wrapped below."""
     img = Image.new("L", PAGE, 255)
     draw = ImageDraw.Draw(img)
-    lines = text.rstrip("\n").split("\n")
-    y = MARGIN
-    for i, line in enumerate(lines):
-        font = _font(TITLE_PT if i == 0 else BODY_PT)
-        for part in textwrap.wrap(line, WRAP) or [""]:
-            if y > PAGE[1] - MARGIN:
-                break
-            draw.text((MARGIN, y), part, font=font, fill=30)
-            y += (TITLE_PT if i == 0 else BODY_PT) + 6
-        y += 6 if i == 0 else 0
+    for y, size, part in _layout(text):
+        draw.text((MARGIN, y), part, font=_font(size), fill=30)
     out = io.BytesIO()
     img.save(out, format="PNG", optimize=True)
     return out.getvalue()

@@ -4,8 +4,8 @@ import io
 
 from PIL import Image
 
-from filesense_rl.content.resolve import Content
-from filesense_rl.content.thumbnail import PAGE, ThumbStore, page_png
+from filesense_rl.content.resolve import Content, peek_shows
+from filesense_rl.content.thumbnail import PAGE, ThumbStore, page_png, page_text
 from filesense_rl.emit.life import PRESETS, life_tree
 from filesense_rl.schema import DocType
 
@@ -60,3 +60,42 @@ def test_unknown_sources_have_no_preview(tmp_path) -> None:
     assert f.content is not None
     other = f.model_copy(update={"content": f.content.model_copy(update={"source": "cord"})})
     assert resolve(spec, other, image=False) is None
+
+
+def test_page_text_is_what_fits_on_the_page() -> None:
+    short = "HEADING\nline one\nline two\n"
+    assert page_text(short) == short
+    long = "HEADING\n" + "".join(f"line {i}\n" for i in range(200))
+    shown = page_text(long)
+    assert shown.startswith("HEADING\nline 0\n")
+    assert "line 199" not in shown  # ran off the page
+    assert page_png(long) == page_png(shown)  # the drawing is exactly the lines shown
+
+
+def test_peek_shows_what_the_episode_shows(tmp_path) -> None:
+    from .photos import fake_fetch
+
+    spec = life_tree(3, PRESETS["small"])
+    plain = Content(tmp_path / "none")  # no photos fetched
+    real = Content(fake_fetch(tmp_path / "photos"))
+    doc = next(
+        f for f in spec.files
+        if f.content is not None and f.content.source == "synthetic"
+        and f.content.render in ("image", "both")
+    )  # fmt: skip
+    text = plain(spec, doc, False)
+    assert text is not None
+    assert peek_shows(plain, spec, doc, False) == text.text
+    assert peek_shows(plain, spec, doc, True) == page_text(text.text)
+    assert peek_shows(plain, spec, next(f for f in spec.files if f.content is None), True) is None
+    photos = [f for f in spec.files if f.content is not None and f.content.source == "open_images"]
+    fetched = [f for f in photos if (p := real(spec, f, True)) is not None and p.image]
+    assert fetched, "fake photos should cover some of the tree's photos"
+    f = fetched[0]
+    assert peek_shows(real, spec, f, True) == ""  # a photo thumbnail shows no text
+    shown = peek_shows(real, spec, f, False)
+    assert shown is not None
+    assert "Scene:" in shown
+    preview = real(spec, f, False)
+    assert preview is not None
+    assert shown == preview.text  # the real caption, not the synthetic scene

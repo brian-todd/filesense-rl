@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from collections.abc import Callable
 from datetime import date, timedelta
 from typing import Literal
 
@@ -131,16 +132,25 @@ def _dates(text: str) -> list[date]:
 Link = Literal["path", "date", "content"]
 
 
-def link(spec: TreeSpec, f: FileSpec, ev: Event) -> Link | None:
+def link(
+    spec: TreeSpec,
+    f: FileSpec,
+    ev: Event,
+    shows: Callable[[FileSpec], str | None] | None = None,
+) -> Link | None:
     """What visibly ties `f` to `ev`, cheapest first: the event's words in its path, an
     mtime inside a short event's dates, or either one in what a peek shows; None if
-    nothing does."""
+    nothing does. `shows` gives what a peek shows (default: the synthetic rendering; an
+    episode's resolver may show a real caption instead, or a thumbnail)."""
     clues = event_words(ev)
     if any(contains(f.path, w) for w in clues):
         return "path"
     if _in_span(f.mtime.date(), ev):
         return "date"
-    text = render_text(spec, f) if f.content is not None else None
+    if shows is not None:
+        text = shows(f)
+    else:
+        text = render_text(spec, f) if f.content is not None else None
     if text is not None and (
         any(contains(text, w) for w in clues) or any(_in_span(d, ev) for d in _dates(text))
     ):
