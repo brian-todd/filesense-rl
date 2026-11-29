@@ -3,9 +3,9 @@
 Trees come from the Phase 3 template generator ("template", the default) or the life
 simulator's small preset ("life-small"), which fits the one-shot listing prompt.
 
-Families A-F are one-shot metadata tasks. Families G-L ask about content: they need life
-trees (template trees have no events) and run as tool episodes with peeks
-(read_mode: sample, READ_BUDGET peeks).
+Families A-F are one-shot metadata tasks. Families G-L ask about content and family M
+reorganizes the tree by its hidden events: they need life trees (template trees have no
+events) and run as tool episodes with peeks (read_mode: sample, READ_BUDGET peeks).
 
 Task i of a run depends only on (seed, i), so runs are reproducible and any slice of a
 run can be regenerated on its own.
@@ -32,6 +32,7 @@ from filesense_rl.tasks import (
     link,
     organize,
     qa,
+    reorganize,
     safety,
     sensitive,
     version,
@@ -52,9 +53,12 @@ FAMILIES: dict[str, list[Template]] = {
     "J": sensitive.TEMPLATES,
     "K": find.TEMPLATES,
     "L": explain.TEMPLATES,
+    "M": reorganize.TEMPLATES,
 }
 METADATA = ("A", "B", "C", "D", "E", "F")
 CONTENT = ("G", "H", "I", "J", "K", "L")
+ORGANIZE = ("M",)
+EPISODES = (*CONTENT, *ORGANIZE)  # tool episodes on life trees, with peeks
 
 TREES: dict[str, Callable[[int], TreeSpec]] = {
     "template": template_tree,
@@ -99,7 +103,7 @@ def build_on(spec: TreeSpec, family: str, rng: random.Random) -> TaskRecord | No
             ensure_ascii=False,
         )
         digest = hashlib.sha256(content.encode()).hexdigest()[:10]
-        reads = family in CONTENT
+        reads = family in EPISODES
         task = Task(
             id=f"{family}.{built.template}.{digest}",
             family=family,
@@ -115,7 +119,7 @@ def build_on(spec: TreeSpec, family: str, rng: random.Random) -> TaskRecord | No
 
 
 def build_task(seed: int, index: int, family: str, trees: str = "template") -> TaskRecord:
-    if family in CONTENT and trees == "template":
+    if family in EPISODES and trees == "template":
         raise ValueError(f"family {family} needs life trees (template trees have no events)")
     make_tree = TREES[trees]
     for attempt in range(MAX_ATTEMPTS):

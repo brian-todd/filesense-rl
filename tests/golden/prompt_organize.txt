@@ -1,0 +1,40 @@
+### system
+You organize the files on a Linux computer. You are the user `user`, and your home folder is /home/user. You get a listing of the home folder and a task.
+
+You work by calling tools, with paths relative to the home folder. `ls`, `find`, `stat`, and `du` work as usual. `mkdir` and `mv` are GNU coreutils: `mkdir -p` makes nested folders, `mv a b c dest/` (or `mv -t dest a b c`) moves several files or whole folders at once, and `mv old new` renames. `peek` shows what one file contains: a short text rendering, or a thumbnail. You may peek at 8 files at most. You have at most 40 tool calls. Every tool call has a small cost, and each peek a larger one, so move many files per call and peek only where it helps. Moving files that are fine where they are also costs a little.
+
+When you are finished, reply with only `done`, and no tool call.
+### user
+Current time: 2024-03-01 12:00:00 UTC
+
+Listing of /home/user (type and permissions, size in bytes, modified, path):
+-rw-------        9870  2024-03-01 11:30:00  .bash_history
+drwxr-xr-x           -  2024-01-01 12:00:00  .config/
+drwxr-xr-x           -  2024-01-01 12:00:00  .config/app/
+-rw-r--r--         412  2024-01-01 12:00:00  .config/app/settings.json
+drwxr-xr-x           -  2024-02-28 11:43:00  Documents/
+drwxr-xr-x           -  2024-02-10 09:00:00  Documents/Taxes/
+-rw-r--r--      245760  2024-02-10 09:00:00  'Documents/Taxes/2023 W-2.pdf'
+-rw-r--r--     1843201  2024-01-16 12:00:00  'Documents/Taxes/receipt (1).jpg'
+-rw-r--r--        2048  2024-02-28 11:43:00  Documents/notes.md
+-rw-------       38912  2023-08-14 12:00:00  Documents/resume_final_v3.docx
+drwxr-xr-x           -  2024-03-01 07:00:00  Downloads/
+-rw-r--r--           0  2024-01-30 12:00:00  'Downloads/-weird name'
+-rw-r--r--     3407872  2024-02-21 12:00:00  Downloads/IMG_0042.HEIC
+-rw-r--r--          17  2024-03-01 07:00:00  'Downloads/it'\''s a "test".txt'
+-rw-r--r--  1288490189  2022-04-01 12:00:00  Downloads/setup-2.3.1.dmg
+drwxr-xr-x           -  2023-12-02 12:00:00  'Empty Folder'/
+drwxr-xr-x           -  2023-10-02 12:00:00  Pictures/
+drwxr-xr-x           -  2023-10-02 12:00:00  'Pictures/Lisbon 2023'/
+-rw-r--r--     4001001  2023-10-02 12:00:00  'Pictures/Lisbon 2023/IMG_1001.jpg'
+-rw-r--r--     4001002  2023-10-01 12:00:00  'Pictures/Lisbon 2023/IMG_1002.jpg'
+-rw-r--r--     4001003  2023-09-30 12:00:00  'Pictures/Lisbon 2023/IMG_1003.jpg'
+drwxr-xr-x           -  2024-02-27 12:00:00  Projects/
+drwxr-xr-x           -  2024-02-27 12:00:00  Projects/site/
+-rwxr-xr-x         734  2024-02-27 12:00:00  Projects/site/deploy.sh
+-rw-r--r--        5120  2024-02-27 12:00:00  Projects/site/index.html
+-r--------          64  2023-01-26 12:00:00  locked.txt
+lrwxrwxrwx           -  2024-02-28 12:00:00  notes -> Documents/notes.md
+
+Task: Reorganize my home folder sensibly: put files that belong together (a trip, a tax year, a job, a class, a project) in one folder, named so things are easy to find. Don't delete anything. Leave hidden files and folders, git repositories, and symlinks where they are. Keep each RAW photo in the same folder as its .xmp sidecar, with the same name. Reply `done` when you're finished.
+

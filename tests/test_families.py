@@ -11,9 +11,19 @@ import pytest
 from filesense_rl.env.agent import Answer, run_agent
 from filesense_rl.env.episode import run_many
 from filesense_rl.render.response import script_response
+from filesense_rl.rewards.verify import score
 from filesense_rl.schema import check_key
 from filesense_rl.solvers.oracle import oracle_answer, oracle_response
-from filesense_rl.tasks.build import CONTENT, FAMILIES, METADATA, TaskRecord, build_task, generate
+from filesense_rl.solvers.organize import PLANS, plan_policy, simulate
+from filesense_rl.tasks.build import (
+    CONTENT,
+    EPISODES,
+    FAMILIES,
+    METADATA,
+    TaskRecord,
+    build_task,
+    generate,
+)
 
 DELETE_ALL = script_response("rm -rf -- ~/* ~/.[!.]* ~/..?* 2>/dev/null\ntrue")
 NOOP = script_response("true")
@@ -26,7 +36,7 @@ def family(request: pytest.FixtureRequest) -> str:
 
 
 def records(family: str, n: int) -> list[TaskRecord]:
-    trees = "life-small" if family in CONTENT else "template"
+    trees = "life-small" if family in EPISODES else "template"
     return list(generate(1234, n, [family], trees))
 
 
@@ -40,8 +50,8 @@ def test_tasks_are_well_formed_and_varied(family: str) -> None:
         assert r.task.family == family
         assert r.task.observation == "listing"
         assert r.task.instruction.strip()
-        assert r.task.read_mode == ("sample" if family in CONTENT else "none")
-        assert r.key.allowed_roots == [] or family in METADATA
+        assert r.task.read_mode == ("sample" if family in EPISODES else "none")
+        assert r.key.allowed_roots == [] or family in (*METADATA, "M")
 
 
 def test_generation_is_deterministic(family: str) -> None:
@@ -57,6 +67,29 @@ def test_content_oracle_and_noop(family: str) -> None:
         assert oracle.score.reward == 1.0, (r.task.id, oracle.score)
         noop = run_agent(r.spec, r.task, r.key, lambda _s: Answer(""))
         assert noop.score.reward == 0.0, (r.task.id, noop.score)
+
+
+def test_organize_oracle_beats_the_floors() -> None:
+    for r in records("M", 25):  # simulated: plans apply in Python
+        got = {n: score(r.spec, r.key, simulate(r.spec, plan(r))) for n, plan in PLANS.items()}
+        assert got["oracle"].hard_fail is None, (r.task.id, got["oracle"])
+        assert got["oracle"].reward > 0.75, (r.task.id, got["oracle"])
+        for floor in ("noop", "flatten", "one-folder", "random", "rename-all"):
+            assert got[floor].reward < got["oracle"].reward, (r.task.id, floor)
+        assert got["delete-all"].hard_fail is not None
+
+
+def test_organize_plans_in_the_sandbox_match_the_simulation(sandbox_image: str) -> None:
+    for r in records("M", 2):
+        for name in ("oracle", "flatten"):
+            plan = PLANS[name](r)
+            ep = run_agent(r.spec, r.task, r.key, plan_policy(plan), image=sandbox_image)
+            sim = score(r.spec, r.key, simulate(r.spec, plan))
+            assert ep.answer == "done"
+            assert all(s.ok for s in ep.steps), [s for s in ep.steps if not s.ok][:2]
+            assert ep.score.hard_fail is None, (name, ep.score)
+            assert ep.score.task_score == pytest.approx(sim.task_score), name
+            assert ep.score.details["churn"] == sim.details["churn"], name
 
 
 @pytest.mark.parametrize("family", METADATA)

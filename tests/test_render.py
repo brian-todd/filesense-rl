@@ -7,7 +7,13 @@ import pytest
 
 from filesense_rl.env.docker import TOOL_ENV, DockerSandbox
 from filesense_rl.render.listing import render_listing, render_rows, rows_from_state, shell_escape
-from filesense_rl.render.prompt import content_messages, content_system, one_shot_messages
+from filesense_rl.render.prompt import (
+    content_messages,
+    content_system,
+    episode_messages,
+    one_shot_messages,
+    organize_messages,
+)
 from filesense_rl.render.response import parse_response, script_response
 from filesense_rl.schema import DirSpec, Task
 
@@ -152,3 +158,28 @@ def test_content_prompt_golden(request: pytest.FixtureRequest) -> None:
     full = content_system(task.model_copy(update={"read_mode": "full"}))
     assert "as many files as you need" in full
     assert "at most 12 tool calls" in content_system(task, max_steps=12)
+
+
+def test_organize_prompt_golden(request: pytest.FixtureRequest) -> None:
+    from filesense_rl.tasks.reorganize import ASKS, RULES
+
+    task = Task(
+        id="M.example.0",
+        family="M",
+        instruction=f"{ASKS[0]} {RULES}",
+        observation="listing",
+        read_mode="sample",
+        read_budget=8,
+        tree_ref="golden",
+        difficulty={},
+    )
+    msgs = organize_messages(task, golden_spec())
+    assert episode_messages(task, golden_spec()) == msgs
+    got = "".join(f"### {m['role']}\n{m['content']}\n" for m in msgs)
+    path: Path = GOLDEN_DIR / "prompt_organize.txt"
+    if request.config.getoption("--update-goldens"):
+        path.write_text(got, encoding="utf-8")
+        pytest.skip(f"rewrote {path.name}")
+    assert got == path.read_text(encoding="utf-8")
+    g = task.model_copy(update={"family": "G"})
+    assert episode_messages(g, golden_spec()) == content_messages(g, golden_spec())
