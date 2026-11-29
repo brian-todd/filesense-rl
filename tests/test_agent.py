@@ -120,5 +120,16 @@ def test_step_limit_ends_without_an_answer(sandbox_image: str) -> None:
         env=EnvConfig(max_steps=3),
         image=sandbox_image,
     )
-    assert (len(ep.steps), ep.answer) == (3, None)
+    assert (len(ep.steps), ep.answer) == (3, None)  # the last turn wasn't an answer
     assert ep.score.reward == pytest.approx(0.0 - 3 * R.step_cost)
+    # At the limit, the policy still gets to answer.
+    late = run_agent(
+        spec(),
+        task(),
+        KEY,
+        lambda steps: ls if len(steps) < 3 else Answer("receipt"),
+        env=EnvConfig(max_steps=3),
+        image=sandbox_image,
+    )
+    assert (len(late.steps), late.answer) == (3, "receipt")
+    assert late.score.reward == pytest.approx(1.0 - 3 * R.step_cost)

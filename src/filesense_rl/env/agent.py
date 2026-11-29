@@ -2,9 +2,10 @@
 
 A policy sees the steps so far and returns the next action: a `ToolCall` (run through
 `ToolEnv`, so read_mode, the read budget, and the step limit apply) or an `Answer`, which
-ends the episode. An episode that hits the step limit or loses its sandbox ends with no
-answer. The sandbox starts on the first tool call, so a policy that answers at once
-(the oracle, a metadata baseline) needs no Docker.
+ends the episode. At the step limit the policy gets one last turn, in which only an
+answer counts; an episode that loses its sandbox ends with no answer. The sandbox starts
+on the first tool call, so a policy that answers at once (the oracle, a metadata
+baseline) needs no Docker.
 
 How a model writes a tool call is the chat template's business (Phase 8); here actions
 are plain values. The reward is the verifier's score of the final tree and answer, minus
@@ -96,6 +97,9 @@ def run_agent(
             steps.append(tools.call(action.tool, list(action.args)))
             if tools.done:
                 break
+        if answer is None and (tools is None or tools.sandbox.alive):
+            last = policy(list(steps))  # out of steps: time to answer
+            answer = last.text if isinstance(last, Answer) else None
         if tools is None:
             outcome = untouched(spec)
         elif not tools.sandbox.alive:

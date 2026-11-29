@@ -151,3 +151,4 @@ def test_content_prompt_golden(request: pytest.FixtureRequest) -> None:
     assert "Peeking is off" in off
     full = content_system(task.model_copy(update={"read_mode": "full"}))
     assert "as many files as you need" in full
+    assert "at most 12 tool calls" in content_system(task, max_steps=12)
