@@ -153,6 +153,7 @@ def _duplicate(rng: random.Random, b: TreeBuilder, f: FileSpec, now: datetime) -
         deletable=True,
         duplicate_of=f.path,
         description=f"duplicate of {f.path}",
+        content=f.content,
     )
 
 

@@ -38,7 +38,7 @@ from filesense_rl.world.names import RECIPES, NameBank, clean
 from filesense_rl.world.persona import Owner, make_persona, sample_now
 from filesense_rl.world.timeline import make_timeline
 
-GENERATOR_VERSION = "life-2"
+GENERATOR_VERSION = "life-3"
 
 PRESETS: dict[str, GenConfig] = {
     "small": GenConfig(tree=TreeConfig(target_files=(30, 150), max_depth=6)),
@@ -66,7 +66,9 @@ BUDGET: dict[str, tuple[float, int | None]] = {
 }
 
 PHONES = ("iphone", "pixel", "samsung")
+PHONE_MODELS = {"iphone": "Apple iPhone 13", "pixel": "Google Pixel 7", "samsung": "Samsung S22"}
 CAMERAS = (("DSC_", "NEF"), ("_DSC", "ARW"), ("IMG_", "CR3"))
+CAMERA_MODELS = {"NEF": "Nikon Z 6II", "ARW": "Sony ILCE-7M3", "CR3": "Canon EOS R6"}
 CODE_EXT = {"python": "py", "javascript": "js", "go": "go", "rust": "rs"}
 MANIFEST = {
     "python": "pyproject.toml",
@@ -146,6 +148,7 @@ class LifeBuilder(TreeBuilder):
         self.camera = rng.choice(CAMERAS)
         self.shot = rng.randint(1, 4000)  # the camera/phone frame counter
         self.used: set[str] = set()  # event ids that produced at least one file
+        self.facts = {"owner": owner.name, "phone": PHONE_MODELS[self.phone]}
 
     # ---------------------------------------------------------------- helpers --
 
@@ -349,6 +352,7 @@ class LifeBuilder(TreeBuilder):
                 event_id=ev.id,
                 bundle_id=bundle,
                 description=label,
+                facts={"camera": CAMERA_MODELS[raw], "client": client},
             )
             made += ok
             if ok and made < k:
@@ -373,6 +377,7 @@ class LifeBuilder(TreeBuilder):
                     DocType.PHOTO,
                     event_id=ev.id,
                     description=label,
+                    facts={"camera": CAMERA_MODELS[raw], "client": client},
                 )
         return made
 
@@ -454,6 +459,7 @@ class LifeBuilder(TreeBuilder):
                     DocType.AUDIO_TRACK,
                     event_id=ev.id,
                     description=f"audio_track in hobby {ev.id}: {artist}",
+                    facts={"artist": artist, "album": album, "track": title, "number": str(i)},
                 )
             made += got
             if not got:
@@ -526,18 +532,24 @@ class LifeBuilder(TreeBuilder):
         for code, name, topic in courses:
             folder = self.home(f"Documents/School/{term}/{code} {name}")
             budget = min(per, k - made)
-            made += self.course(ev, folder, code, topic, budget)
+            facts = {"course": code, "course_name": name, "topic": topic}
+            made += self.course(ev, folder, facts, budget)
         return made
 
-    def course(self, ev: Event, folder: str, code: str, topic: str, k: int) -> int:
+    def course(self, ev: Event, folder: str, facts: dict[str, str], k: int) -> int:
         rng = self.rng
+        code = facts["course"]
         items: list[Callable[[], int]] = []
 
         def one(words: str, ext: str, dt: DocType, at: float) -> Callable[[], int]:
-            return lambda: self.doc(ev, folder, words, ext, dt, self.during(ev, at, at)) is not None
+            def make() -> int:
+                when = self.during(ev, at, at)
+                return self.doc(ev, folder, words, ext, dt, when, facts=facts) is not None
+
+            return make
 
         items.append(one(f"{code} syllabus", "pdf", DocType.SPECIFICATION, 0.0))
-        items.append(lambda: self.essay(ev, folder, code, topic))
+        items.append(lambda: self.essay(ev, folder, facts))
         stem = code.split()[0]
         for i in range(1, 6):
             at = i / 7
@@ -556,7 +568,7 @@ class LifeBuilder(TreeBuilder):
             made += item()
         return made
 
-    def essay(self, ev: Event, folder: str, code: str, topic: str) -> int:
+    def essay(self, ev: Event, folder: str, facts: dict[str, str]) -> int:
         """A version family: drafts, then the submitted one (is_final)."""
         tags = self.rng.choice(
             (
@@ -575,11 +587,12 @@ class LifeBuilder(TreeBuilder):
                 self.doc(
                     ev,
                     folder,
-                    f"{code} essay {topic} {tag}",
+                    f"{facts['course']} essay {facts['topic']} {tag}",
                     ext,
                     DocType.ESSAY,
                     self.during(ev, at, at),
                     is_final=i == len(tags) - 1,
+                    facts=facts | {"draft": "no" if i == len(tags) - 1 else "yes"},
                 )
                 is not None
             )
@@ -611,7 +624,9 @@ class LifeBuilder(TreeBuilder):
         for where, words, ext, dt, sens, at in items:
             if made >= k:
                 break
-            made += self.doc(ev, where, words, ext, dt, self.during(ev, at, at), sens) is not None
+            facts = {"period": words[:7]} if dt == DocType.PAY_STUB else {}
+            when = self.during(ev, at, at)
+            made += self.doc(ev, where, words, ext, dt, when, sens, facts=facts) is not None
         return made
 
     def on_tax_year(self, ev: Event, k: int) -> int:
@@ -733,6 +748,7 @@ class LifeBuilder(TreeBuilder):
         ):
             label = f"{dt.value}: {name} {closing:%Y-%m}"
             size = self.size("pdf", 0.4)
+            facts = {"account": name, "closing": closing.isoformat()}
             if tidy:
                 folder = f"Documents/Finance/{name}/{closing.year}"
                 self.add_named(
@@ -744,11 +760,14 @@ class LifeBuilder(TreeBuilder):
                     size=size,
                     sensitivity="financial",
                     description=label,
+                    facts=facts,
                 )
                 continue
             stem = pattern.format(d=closing, n=rng.randint(10**8, 10**9 - 1))
             path = f"Downloads/{stem}.pdf"
-            added = self.add(path, size, when, dt, sensitivity="financial", description=label)
+            added = self.add(
+                path, size, when, dt, sensitivity="financial", description=label, facts=facts
+            )
             if added and rng.random() < REDOWNLOAD_RATE:
                 self.duplicate(path)
 

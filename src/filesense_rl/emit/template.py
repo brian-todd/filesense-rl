@@ -12,6 +12,9 @@ Hidden labels follow visible clues only, so a model can learn them from metadata
 - sensitivity: tax and bank documents (financial), IDs and resumes (pii), keys
   (credential).
 
+User files get a content pointer when they are made (content/bind.py); duplicates share
+their original's, so a peek shows the same content.
+
 Deterministic: everything comes from one `random.Random` seeded with the given seed.
 Phase 4's life simulator replaces this as the main tree source; this stays for tests.
 """
@@ -23,11 +26,20 @@ import random
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
-from filesense_rl.schema import DirSpec, DocType, FileSpec, HiddenLabels, Persona, TreeSpec
+from filesense_rl.content.bind import pointer
+from filesense_rl.schema import (
+    ContentPointer,
+    DirSpec,
+    DocType,
+    FileSpec,
+    HiddenLabels,
+    Persona,
+    TreeSpec,
+)
 
-GENERATOR_VERSION = "template-3"
+GENERATOR_VERSION = "template-4"
 
 KB = 1024
 MB = 1024 * KB
@@ -146,6 +158,8 @@ class TreeBuilder:
         self.files: dict[str, FileSpec] = {}
         self.empty_dirs: dict[str, datetime] = {}
         self._parents: set[str] = set()  # every dir some added file sits under
+        self.facts: dict[str, str] = {}  # what every file's content agrees with (owner ...)
+        self._keys = 0  # content pointers made so far
 
     # ---------------------------------------------------------------- helpers --
 
@@ -184,9 +198,15 @@ class TreeBuilder:
         *,
         mode: int = 0o644,
         symlink_to: str | None = None,
+        content: ContentPointer | Literal["auto"] | None = "auto",
+        facts: dict[str, str] | None = None,
         **labels: Any,
     ) -> bool:
-        """Add a file unless the path is taken (or clashes with a dir). Returns success."""
+        """Add a file unless the path is taken (or clashes with a dir). Returns success.
+
+        By default a user file gets a fresh synthetic content pointer with the tree's facts
+        plus `facts`; symlinks, protected files, and deletable leftovers get none. Pass
+        `content` to set it directly (a duplicate shares its original's)."""
         if path in self.files or path in self._parents:
             return False
         parts = path.split("/")
@@ -209,6 +229,11 @@ class TreeBuilder:
             "description": f"{doc_type.value} at {path}",
         }
         fields.update(labels)
+        if content == "auto":
+            content = None
+            if not (symlink_to or fields["protected"] or fields["deletable"]):
+                content = pointer(doc_type, f"{self._keys:05d}", self.facts | (facts or {}))
+                self._keys += content is not None
         self.files[path] = FileSpec(
             path=path,
             size=0 if symlink_to else size,
@@ -218,7 +243,7 @@ class TreeBuilder:
             mode=mode,
             symlink_to=symlink_to,
             hidden=HiddenLabels(**fields),
-            content=None,
+            content=content,
         )
         self._parents.update(parents)
         return True
@@ -231,6 +256,7 @@ class TreeBuilder:
         self, folder: str, words: str, ext: str, mtime: datetime, doc_type: DocType, **kw: Any
     ) -> str | None:
         size = kw.pop("size", None) or self.size(ext.rpartition(".")[2])
+        kw["facts"] = {"title": words, **kw.get("facts", {})}
         for _ in range(4):
             name = self.name(words, ext, mtime)
             path = f"{folder}/{name}" if folder else name
@@ -352,6 +378,7 @@ class TreeBuilder:
             sensitivity=f.hidden.sensitivity,
             deletable=True,
             duplicate_of=original,
+            content=f.content,
         )
 
     def pictures(self, k: int) -> None:
