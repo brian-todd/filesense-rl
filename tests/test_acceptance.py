@@ -9,11 +9,12 @@ scores are printed for PLAN.md); ambiguous keys are flagged; and peeking settles
 G and I tasks it should. Phase 7 acceptance: on 1,000 family M tasks the oracle
 organization beats flatten and random on every task, and the hack suite (one giant
 folder, delete everything, rename all, moving what must stay) scores below the no-op;
-sandbox episodes agree with the simulated plans. Phase 8 acceptance: an SFT build yields
-at least 10,000 deduplicated examples that pass the verifiers and the leak check (the
-planted-leak tests are in tests/test_leak.py). Slow (a few minutes of sandbox time), so
-it is left out of the default run and CI; run it with `uv run pytest -m slow`. These
-tests gate a phase, so without Docker they fail instead of skipping."""
+sandbox episodes agree with the simulated plans. Phase 8 acceptance: an SFT build on
+the train split yields at least 10,000 deduplicated examples that pass the verifiers and
+the leak check (the planted-leak tests are in tests/test_leak.py). Slow (an hour or so
+of sandbox time), so it is left out of the default run and CI; run it with
+`uv run pytest -m slow`. These tests gate a phase, so without Docker they fail instead
+of skipping."""
 
 import collections
 import re
@@ -60,6 +61,7 @@ from filesense_rl.solvers.organize import (
 from filesense_rl.stats import shape as shapes
 from filesense_rl.tasks.build import CONTENT, METADATA, ORGANIZE, TaskRecord, generate
 from filesense_rl.tasks.evidence import READ_BUDGET, link
+from filesense_rl.tasks.splits import SPLITS
 
 from .clues import DELETABLE, PROTECTED
 from .content_checks import LEAKS, TELLTALE
@@ -460,10 +462,12 @@ SFT_TARGET = 10_000
 def test_sft_build_yields_10000_clean_examples(
     photo_root: Path, tmp_path_factory: pytest.TempPathFactory, sandbox_image: str
 ) -> None:
+    train = SPLITS["train"]  # as `sft build` does: no held-out naming style
     records = [
-        *generate(2032, N_SFT_LIFE, trees="life-small"),
-        *generate(2033, N_SFT_TEMPLATE, trees="template"),
+        *generate(2032, N_SFT_LIFE, trees="life-small", styles=train),
+        *generate(2033, N_SFT_TEMPLATE, trees="template", styles=train),
     ]
+    assert all(r.spec.persona.naming_style in train for r in records)
     resolver = Content(photo_root)
     thumbs = ThumbStore(tmp_path_factory.mktemp("thumbs"))
     examples, report = sft_build(

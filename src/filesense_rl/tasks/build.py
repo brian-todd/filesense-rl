@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 
 from filesense_rl.emit.life import PRESETS, life_tree
@@ -118,13 +118,23 @@ def build_on(spec: TreeSpec, family: str, rng: random.Random) -> TaskRecord | No
     return None
 
 
-def build_task(seed: int, index: int, family: str, trees: str = "template") -> TaskRecord:
+def build_task(
+    seed: int,
+    index: int,
+    family: str,
+    trees: str = "template",
+    styles: Collection[str] | None = None,
+) -> TaskRecord:
+    """Task `index` of a run. With `styles`, only trees whose persona uses one of those
+    naming styles count (tasks/splits.py)."""
     if family in EPISODES and trees == "template":
         raise ValueError(f"family {family} needs life trees (template trees have no events)")
     make_tree = TREES[trees]
     for attempt in range(MAX_ATTEMPTS):
         tree_seed = derive_seed(seed, index, attempt)
         spec = make_tree(tree_seed)
+        if styles is not None and spec.persona.naming_style not in styles:
+            continue
         rng = random.Random(f"task:{tree_seed}:{family}")
         record = build_on(spec, family, rng)
         if record is not None:
@@ -137,9 +147,10 @@ def generate(
     n: int,
     families: Sequence[str] | None = None,
     trees: str = "template",
+    styles: Collection[str] | None = None,
 ) -> Iterator[TaskRecord]:
     """n tasks, cycling through `families` for an even mix (default: every family the
-    trees support)."""
+    trees support), on trees in `styles` (default: any naming style)."""
     fams = list(families or (METADATA if trees == "template" else FAMILIES))
     for i in range(n):
-        yield build_task(seed, i, fams[i % len(fams)], trees)
+        yield build_task(seed, i, fams[i % len(fams)], trees, styles)

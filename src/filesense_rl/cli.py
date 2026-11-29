@@ -105,6 +105,7 @@ def _cmd_sandbox(args: argparse.Namespace) -> int:
 
 def _cmd_tasks_gen(args: argparse.Namespace) -> int:
     from filesense_rl.tasks.build import EPISODES, FAMILIES, METADATA, generate
+    from filesense_rl.tasks.splits import SPLITS
     from filesense_rl.tasks.store import DEFAULT_ROOT, save_task_set
 
     default = METADATA if args.trees == "template" else sorted(FAMILIES)
@@ -121,11 +122,21 @@ def _cmd_tasks_gen(args: argparse.Namespace) -> int:
         )
         return 1
     suffix = "" if args.trees == "template" else f"-{args.trees}"
+    suffix += "" if args.split == "all" else f"-{args.split}"
     name = f"seed{args.seed}-n{args.n}-{''.join(families)}{suffix}"
     out = args.out or DEFAULT_ROOT / name
-    meta = {"seed": args.seed, "n": args.n, "families": families, "trees": args.trees}
+    styles = SPLITS[args.split]
+    meta = {
+        "seed": args.seed,
+        "n": args.n,
+        "families": families,
+        "trees": args.trees,
+        "split": args.split,
+        "naming_styles": list(styles),
+    }
     try:
-        count = save_task_set(generate(args.seed, args.n, families, args.trees), out, meta)
+        tasks = generate(args.seed, args.n, families, args.trees, styles)
+        count = save_task_set(tasks, out, meta)
     except FileExistsError as e:
         print(f"filesense tasks gen: {e}", file=sys.stderr)
         return 1
@@ -194,19 +205,22 @@ def _cmd_sft_build(args: argparse.Namespace) -> int:
     from filesense_rl.env.image import docker_available, ensure_image
     from filesense_rl.render.sft import DEFAULT_ROOT, MIN_TASK_SCORE, build, save
     from filesense_rl.tasks.build import derive_seed, generate
+    from filesense_rl.tasks.splits import SPLITS
 
     if not docker_available():
         print("filesense sft build: Docker is not available", file=sys.stderr)
         return 1
     name = f"seed{args.seed}-life{args.life}-template{args.template}"
+    name += "" if args.split == "train" else f"-{args.split}"
+    styles = SPLITS[args.split]
     out = args.out or DEFAULT_ROOT / name
     if out.exists() and any(out.iterdir()):
         print(f"filesense sft build: output directory is not empty: {out}", file=sys.stderr)
         return 1
     template_seed = derive_seed(args.seed, "template")
     records = [
-        *generate(args.seed, args.life, trees="life-small"),
-        *generate(template_seed, args.template, trees="template"),
+        *generate(args.seed, args.life, trees="life-small", styles=styles),
+        *generate(template_seed, args.template, trees="template", styles=styles),
     ]
     thumbs = ThumbStore(args.content_root)
     examples, report = build(
@@ -222,6 +236,8 @@ def _cmd_sft_build(args: argparse.Namespace) -> int:
         "life_tasks": args.life,
         "template_tasks": args.template,
         "template_seed": template_seed,
+        "split": args.split,
+        "naming_styles": list(styles),
         "image_share": args.image_share,
         "min_task_score": MIN_TASK_SCORE,
         "thumbs": str(thumbs.root),
@@ -292,6 +308,12 @@ def build_parser() -> argparse.ArgumentParser:
                 help="tree generator (default template)",
             )
             g.add_argument(
+                "--split",
+                choices=["all", "train", "held-out"],
+                default="all",
+                help="naming styles: train (no kebab), held-out (kebab only), or all (default)",
+            )
+            g.add_argument(
                 "--out",
                 type=Path,
                 help="output dir (default /data/projects/filesense-rl/tasks/<name>)",
@@ -357,6 +379,12 @@ def build_parser() -> argparse.ArgumentParser:
                 type=Path,
                 default=DEFAULT_CACHE,
                 help=f"content cache (default {DEFAULT_CACHE})",
+            )
+            b.add_argument(
+                "--split",
+                choices=["train", "held-out", "all"],
+                default="train",
+                help="naming styles of the trees (default train: the held-out style left out)",
             )
             b.add_argument("--workers", type=int, default=8, help="parallel sandboxes")
             b.add_argument(
