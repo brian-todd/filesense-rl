@@ -1,5 +1,9 @@
 """DocType taxonomy (v1). Frozen at the end of Phase 4: answer keys depend on it, so
-adding, removing, or renaming a type is a schema change (tests/test_schema.py pins it)."""
+adding, removing, or renaming a type is a schema change (tests/test_schema.py pins it).
+
+`invoice` covers bills received as well as invoices sent (as in RVL-CDIP); which way the
+money went comes from the file's event. Problem sets are `notes`; syllabi and product
+manuals are `specification`; warranties and insurance claims are `form`."""
 
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ class DocType(StrEnum):
     LEASE = "lease"
     ID_SCAN = "id_scan"
     BANK_STATEMENT = "bank_statement"
+    CREDIT_CARD_STATEMENT = "credit_card_statement"
     PAY_STUB = "pay_stub"
     BOARDING_PASS = "boarding_pass"
     PHOTO = "photo"
@@ -43,3 +48,6 @@ class DocType(StrEnum):
     LOG = "log"
     DATASET = "dataset"
     NOTES = "notes"
+    ESSAY = "essay"
+    CONTRACT = "contract"
+    MEDICAL_RECORD = "medical_record"
