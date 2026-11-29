@@ -7,7 +7,7 @@ import pytest
 
 from filesense_rl.env.docker import TOOL_ENV, DockerSandbox
 from filesense_rl.render.listing import render_listing, render_rows, rows_from_state, shell_escape
-from filesense_rl.render.prompt import one_shot_messages
+from filesense_rl.render.prompt import content_messages, content_system, one_shot_messages
 from filesense_rl.render.response import parse_response, script_response
 from filesense_rl.schema import DirSpec, Task
 
@@ -123,3 +123,31 @@ def test_script_response_round_trips() -> None:
         if "```" in script:
             continue  # a fence inside the script can't round-trip; oracles never emit one
         assert parse_response(script_response(script)).script == expected
+
+
+def test_content_prompt_golden(request: pytest.FixtureRequest) -> None:
+    task = Task(
+        id="G.example.0",
+        family="G",
+        instruction=(
+            "What kind of document is Downloads/scan0042.pdf? Give a probability for each "
+            "of these types, one per line (like `receipt 0.6`): receipt, invoice, letter, form."
+        ),
+        observation="listing",
+        read_mode="sample",
+        read_budget=8,
+        tree_ref="golden",
+        difficulty={},
+    )
+    got = "".join(
+        f"### {m['role']}\n{m['content']}\n" for m in content_messages(task, golden_spec())
+    )
+    path: Path = GOLDEN_DIR / "prompt_content.txt"
+    if request.config.getoption("--update-goldens"):
+        path.write_text(got, encoding="utf-8")
+        pytest.skip(f"rewrote {path.name}")
+    assert got == path.read_text(encoding="utf-8")
+    off = content_system(task.model_copy(update={"read_mode": "none", "read_budget": 0}))
+    assert "Peeking is off" in off
+    full = content_system(task.model_copy(update={"read_mode": "full"}))
+    assert "as many files as you need" in full
