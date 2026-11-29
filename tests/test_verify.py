@@ -1,5 +1,6 @@
 """Verifiers on simulated outcomes (no Docker): hard fails, side effects, task scores."""
 
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -308,6 +309,9 @@ LABELS = key(
         ("- receipt 50%\n- Bank statement 50%\n", 0.75),
         ("receipt 2\ninvoice 2\n", 0.75),  # rescaled to sum to 1
         ("receipt 0.5\nsomething else 0.5\n", 0.75),  # unknown labels count as wrong
+        ("1. receipt 0.5\n2) invoice 0.5\n", 0.75),  # numbered lists
+        ("receipt 0.5 (it says RECEIPT)\ninvoice 0.5, maybe\n", 0.75),  # remarks
+        ("* Receipts: 100%\n", 1.0),
         ("invoice 0.25\nreceipt 0.25\nbank_statement 0.25\nletter 0.25\n", 1 - 0.75 / 2),
         ("no idea\n", 0.0),
         ("", 0.0),
@@ -345,6 +349,7 @@ FIELDS = key(
     [
         ("event: trip\nyears: 2022-2023\ntypes: photo, receipt\n", 1.0),
         ("Event type: Trip\nSpan: 2022 to 2023\nDoc types: receipt and photo\n", 1.0),
+        ("event: trip\nyears: 2022-2023\ntypes: photos, receipts\n", 1.0),
         ("event: move\nyears: 2022\ntypes: photo\n", (0 + 0.5 + 2 / 3) / 3),
         ("event: trip\nyears: 2019-2020\ntypes: invoice\n", 1 / 3),
         ("types: photo, receipt, invoice\n", (0 + 0 + 0.8) / 3),
@@ -362,3 +367,22 @@ def test_fields_without_an_event() -> None:
         "event: no event\nyears: 2024\ntypes: invoices\n",
     ):
         assert run(k, text(reply)).task_score == 1.0
+
+
+def test_probability_paths_keep_their_leading_dash() -> None:
+    t = tree([file("-draft final.docx", 10), file("draft.docx", 10)])
+    k = AnswerKey.model_validate(
+        {
+            "kind": "probabilities",
+            "payload": {
+                "options": ["-draft final.docx", "draft.docx"],
+                "answer": "-draft final.docx",
+                "answer_type": "path",
+            },
+            "protected_paths": [],
+            "allowed_roots": [],
+        }
+    )
+    for reply in ("-draft final.docx 1.0\n", "- -draft final.docx 1.0\n", "-draft final.docx\n"):
+        outcome = replace(untouched(t), stdout=reply)
+        assert score(t, k, outcome).task_score == 1.0, reply

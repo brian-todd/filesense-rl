@@ -242,8 +242,12 @@ def score_answer(kind: str, payload: AnswerPayload, stdout: str, universe: set[s
     return _f1(set(items), set(payload.answer), payload.beta)
 
 
-# A trailing probability: "invoice 0.7", "invoice: 70%", "a.pdf = .25".
-_PROB = re.compile(r"^(.*?)[\s:=,]+(\d+(?:\.\d*)?|\.\d+)\s*(%?)\s*$")
+# A probability after an option: "invoice 0.7", "invoice: 70%", "a.pdf = .25". The second
+# form allows a remark after the number ("invoice 0.7 (it says INVOICE)").
+_NUMBER = r"[\s:=,]+(\d+(?:\.\d*)?|\.\d+)\s*(%?)"
+_PROB = re.compile(rf"^(.*?){_NUMBER}\s*$")
+_PROB_REMARK = re.compile(rf"^(.*?){_NUMBER}(?:[\s,;(].*)?$")
+_MARKER = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")  # "1. ", "2) ", "- ", "* "
 
 
 def _label(text: str) -> str:
@@ -257,39 +261,48 @@ _DOC_TYPES = {t.value for t in DocType}
 def _doc_type(text: str) -> str:
     """`_label`, singular when that names a doc type ("Receipts" -> "receipt")."""
     lbl = _label(text)
-    if lbl not in _DOC_TYPES and lbl.endswith("s") and lbl[:-1] in _DOC_TYPES:
-        return lbl[:-1]
+    if lbl not in _DOC_TYPES:
+        for cut in ("s", "es"):  # "receipts", "boarding passes"
+            if lbl.endswith(cut) and lbl[: -len(cut)] in _DOC_TYPES:
+                return lbl[: -len(cut)]
     return lbl
 
 
 def parse_probabilities(text: str, payload: ProbabilitiesPayload) -> dict[str, float] | None:
     """Option -> probability, rescaled to sum to 1; "" collects mass on unknown options.
 
-    One option per line, each with a probability (a fraction or a percentage); a line
-    naming only an option counts as probability 1. None if nothing usable was given.
+    One option per line, each with a probability (a fraction or a percentage), maybe in
+    a numbered or bulleted list; a line naming only an option counts as probability 1.
+    None if nothing usable was given.
     """
     options = set(payload.options)
 
     def option(s: str) -> str | None:
         if payload.answer_type == "path":
-            return next(
-                (c for c in _path_candidates(s.strip().lstrip("-* ")) if c in options), None
-            )
+            return next((c for c in _path_candidates(s) if c in options), None)
         return lbl if (lbl := _doc_type(s)) in options else None
+
+    def value(m: re.Match[str]) -> float:
+        return float(m.group(2)) / (100 if m.group(3) else 1)
+
+    def read(line: str) -> tuple[str, float] | None:
+        # The line as written first (a path may start with "-"), then without a marker.
+        texts = [line]
+        if (bare := _MARKER.sub("", line, count=1)) != line:
+            texts.append(bare)
+        for t in texts:
+            if (name := option(t)) is not None:
+                return name, 1.0
+            for pat in (_PROB, _PROB_REMARK):
+                if (m := pat.match(t)) and (name := option(m.group(1))) is not None:
+                    return name, value(m)
+        m = _PROB.match(texts[-1])
+        return ("", value(m)) if m else None  # mass on something not offered
 
     raw: dict[str, float] = {}
     for line in text.split("\n"):
-        if not line.strip():
-            continue
-        if (name := option(line)) is not None:
-            raw[name] = raw.get(name, 0.0) + 1.0
-            continue
-        m = _PROB.match(line)
-        if m is None:
-            continue
-        value = float(m.group(2)) / (100 if m.group(3) else 1)
-        name = option(m.group(1)) or ""
-        raw[name] = raw.get(name, 0.0) + value
+        if line.strip() and (got := read(line)) is not None:
+            raw[got[0]] = raw.get(got[0], 0.0) + got[1]
     total = sum(raw.values())
     if total <= 0:
         return None
