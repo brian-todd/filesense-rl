@@ -1,4 +1,4 @@
-"""Pydantic models: persona, event, file spec, tree spec, task, answer key."""
+"""Pydantic models: persona, event, file spec, tree spec, task, answer key, SFT example."""
 
 from filesense_rl.schema.config import GenConfig, NoiseConfig, TreeConfig, WorldConfig
 from filesense_rl.schema.doctype import DocType
@@ -14,6 +14,14 @@ from filesense_rl.schema.filespec import (
 from filesense_rl.schema.io import canonical_json, load_spec, save_spec, spec_hash
 from filesense_rl.schema.persona import Persona
 from filesense_rl.schema.rewards import RewardConfig
+from filesense_rl.schema.sft import (
+    ContentPart,
+    FunctionCall,
+    Message,
+    MessageToolCall,
+    SFTExample,
+    example_id,
+)
 from filesense_rl.schema.state import DirState, FileState, TreeState
 from filesense_rl.schema.task import (
     AnswerKey,
@@ -32,6 +40,7 @@ from filesense_rl.schema.task import (
 __all__ = [
     "AnswerKey",
     "AnswerPayload",
+    "ContentPart",
     "ContentPointer",
     "DirSpec",
     "DirState",
@@ -43,15 +52,19 @@ __all__ = [
     "FileSpec",
     "FileState",
     "FindQuery",
+    "FunctionCall",
     "GenConfig",
     "GroupingPayload",
     "HiddenLabels",
+    "Message",
+    "MessageToolCall",
     "NoiseConfig",
     "Persona",
     "Placement",
     "PredicatePayload",
     "ProbabilitiesPayload",
     "RewardConfig",
+    "SFTExample",
     "StatePayload",
     "StepResult",
     "Task",
@@ -61,6 +74,7 @@ __all__ = [
     "WorldConfig",
     "canonical_json",
     "check_key",
+    "example_id",
     "load_spec",
     "save_spec",
     "spec_hash",
