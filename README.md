@@ -32,7 +32,8 @@ uv run filesense tasks check <dir> --solver oracle    # rewards per family, in t
 File content for `peek` is synthetic by default. Real photos come from Open Images:
 
 ```sh
-uv run filesense content fetch photos   # ~5 GB streamed, 46 MB kept in /data/projects/filesense-rl/cache/content
+uv run filesense content fetch photos   # ~5 GB, one ~500 MB file at a time; keeps 46 MB in
+                                        # /data/projects/filesense-rl/cache/content
 ```
 
 Generated data (caches, materialized trees, downloaded content) lives outside the repository, in

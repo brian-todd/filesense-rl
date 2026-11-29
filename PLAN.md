@@ -57,7 +57,7 @@ filesense-rl/
 │   ├── noise/               # duplicates, (1) copies, hashed names, mtime damage
 │   ├── stats/               # size / depth / files-per-dir distributions
 │   ├── content/
-│   │   ├── adapters/        # open_images, cord, pdfa, yfcc, stack_v2, fma (real sources)
+│   │   ├── adapters/        # open_images (real sources; cord, pdfa, yfcc, stack_v2, fma deferred)
 │   │   └── resolve.py       # ContentPointer -> bytes or text, lazy + cached
 │   ├── fs/                  # materialize spec -> disk; snapshot disk -> state
 │   ├── env/                 # sandbox runner, tool API, read_mode enforcement
@@ -269,7 +269,7 @@ tree:
 
 content:
   bind: lazy                      # pointers only until a peek
-  sources: [open_images, cord, pdfa, yfcc, stack_v2, fma]   # plus synthetic, always
+  sources: [open_images]          # plus synthetic, always; cord, pdfa, yfcc, stack_v2, fma deferred
   cache_dir: /data/projects/filesense-rl/cache/content
 
 env:
@@ -350,11 +350,12 @@ Ten phases, each ending in tests that must pass. Phases 0–3 give a working RL 
    - **5b, real sources** *(done 2026-11-29)*:
      - **RVL-CDIP: dropped** (decided 2026-11-29). Its pages are real tobacco-litigation records whose personal data is only partly redacted (even in `stefan-hf/rvlcdip-redact`, the lightest copy with OCR), which conflicts with "synthetic PII only"; they also look decades old and can't agree with file names. The 16 RVL-CDIP types keep synthetic content.
      - **Photos: Open Images V7, not VIST** (decided 2026-11-29). VIST states no license and ships as 13–35 GB tarballs. `Fhrozen/openimages-narratives-v2` (Apache-2.0 repo; Flickr photos under CC BY 2.0; not gated) has 1,000 parquet files of ~494 MB, ~1,600 photos each, with long VLM captions; pin a commit. Per file, captions match about 40 beach, 90 street, 85 food, 50 mountain, 30 room, 17 cake/party, and 8 wedding photos.
-       - `filesense content fetch photos` downloads 10 files (~5 GB) one at a time into `/data/projects/filesense-rl/cache/content/open_images/`, keeps category-matched thumbnails plus an index (ImageId, first caption sentences, author, URL for CC BY attribution), and deletes each file before the next: ~46 MB kept. Reads parquet with `pyarrow`; downloads with `huggingface_hub`.
-       - Photo pointers become `open_images` with key `category:k`; the generator picks the category from the event, offline. Peek shows the camera and time taken from facts plus the real caption, or the thumbnail. Before a fetch, photos fall back to synthetic text.
-       - *Built:* `content/adapters/open_images.py` and `filesense content fetch photos` (plain HTTPS into the cache, no `~/.cache`). Scenes match a caption's first two sentences, rarest first; a re-fetch starts clean and the index records the patterns. The default 10 files (~5 GB downloaded, ≤500 MB on disk at once) take ~1.5 min and keep 1,415 photos (46 MB): wedding 37, party 93, beach 195, mountain 49, room 157, food 162, city 366, group 356. Matching is imperfect (a stray photo in an album is realistic). Life photos get a scene from their event (client shoots by service); `ThumbStore` keeps JPEG photos as well as PNG pages. `DATA_LICENSES.md` has the entry.
-     - **CORD and FMA: deferred** (2026-11-29). Both would contradict the names their files carry. CORD is Indonesian café receipts in rupiah, while a life-tree receipt is named for its store and item and synthetic content says the same; FMA tags would name a different artist than `Music/<artist>/<album>/`. Matching them would mean drawing names from fetched data at generation time. Synthetic content already covers both types consistently (Deferred items).
-   - **Results:** content matches each file's type for both sources in use (synthetic, Open Images); `peek` is refused in `none` mode, the budget holds, and thumbnails are written only when peeked (the content cache is 46 MB of photos after a fetch).
+       - `filesense content fetch photos` downloads 10 files (~5 GB) one at a time into `/data/projects/filesense-rl/cache/content/`, keeps scene-matched thumbnails plus an index (ImageId, first caption sentences, author, URL for CC BY attribution), and deletes each file before the next: ~46 MB kept. Each file is downloaded in full before it is read, so the fetch needs ~500 MB free. Reads parquet with `pyarrow`; downloads over plain HTTPS (`huggingface_hub` only builds the URL).
+       - Photo pointers become `open_images` with key `scene:k`; the generator picks the scene from the event, offline. Peek shows the camera and time taken from facts plus the real caption, or the thumbnail. Before a fetch, photos fall back to synthetic text.
+       - *Built:* `content/adapters/open_images.py` and `filesense content fetch photos` (plain HTTPS into the cache, no `~/.cache`). Scenes match a caption's first two sentences, rarest first; a re-fetch starts clean and the index records the patterns. The default 10 files (~5 GB downloaded, ≤500 MB on disk at once) take ~1.5 min and keep 1,415 photos (46 MB): wedding 37, party 93, beach 195, mountain 49, room 157, food 162, city 366, group 356. Matching is imperfect (a stray photo in an album is realistic). Life photos get a scene from their event (client shoots by service). Fetched photos live in the content cache's `ThumbStore` (JPEG, by SHA-256) next to the PNG pages peeks draw, so an image-mode photo peek reuses the fetched file instead of copying it. `DATA_LICENSES.md` has the entry.
+     - **CORD and FMA: deferred** (2026-11-29). Both would contradict the names their files carry. CORD is Indonesian café receipts in rupiah, while most life-tree receipts are named for their store and item and synthetic content says the same (charity receipts, named only by year, are the exception and the natural first candidates); FMA tags would name a different artist than `Music/<artist>/<album>/`. Matching them would mean drawing names from fetched data at generation time. Synthetic content already covers both types consistently (Deferred items).
+     - **PDFA, YFCC15M, and The Stack v2: deferred** (2026-11-29). PDFA (~1.5 TB of crawled PDFs) would also contradict file names and may carry real personal data; YFCC gives metadata only (camera models, timestamps), nothing to show in a peek; The Stack v2 is gated and gives code-project file paths, not content. Deferred items say when each is worth it.
+   - **Results** (slow `tests/test_acceptance.py`): peeked content matches each file's type and leaks no labels for both sources in use (synthetic, Open Images) over 40 trees; every photo's scene fits its event, and fetched photos' captions match their scene; `peek` is refused in `none` mode and the budget holds in `sample` mode; nothing is stored until an image-mode peek. Disk: the photo fetch keeps 46 MB of thumbnails up front; peeks add only the document pages they draw.
 6. **Content inference tasks.** Classify, link to event, pick the final version, flag sensitive files, find a document, explain a folder. Probability outputs scored with Brier.
    - *Done when:* an oracle that reads hidden labels scores \~1.0; a metadata heuristic baseline's score is recorded; tasks the generator marks as truly ambiguous are flagged in the answer key.
 7. **Organization tasks.** The model proposes a folder structure; reward combines grouping F1, findability, hard rules, and churn (see Rewards).
@@ -405,12 +406,12 @@ Each adapter turns a `ContentPointer` into bytes or a text rendering, and can sa
 | --- | --- | --- | --- | --- |
 | [PersonaHub](https://huggingface.co/datasets/proj-persona/PersonaHub) | `proj-persona/PersonaHub` | Persona seeds | n/a | CC-BY-NC-SA-4.0; derived data inherits share-alike |
 | ~~[RVL-CDIP](https://huggingface.co/datasets/aharley/rvl_cdip)~~ | `aharley/rvl_cdip` | Dropped: real records with partly redacted personal data (Phase 5b) | n/a | Its 16 classes remain the core of the DocType taxonomy |
-| [CORD v2](https://huggingface.co/datasets/naver-clova-ix/cord-v2) | `naver-clova-ix/cord-v2` | Receipts | Line items and total from its ground truth | CC-BY-4.0; Indonesian receipts, small |
-| [PDFA](https://huggingface.co/datasets/pixparse/pdfa-eng-wds) | `pixparse/pdfa-eng-wds` | Modern PDFs | First N extracted lines | Custom license; \~1.5 TB, so stream a few shards |
+| [CORD v2](https://huggingface.co/datasets/naver-clova-ix/cord-v2) | `naver-clova-ix/cord-v2` | Deferred (Phase 5b): receipts | Line items and total from its ground truth | CC-BY-4.0; Indonesian receipts, small |
+| [PDFA](https://huggingface.co/datasets/pixparse/pdfa-eng-wds) | `pixparse/pdfa-eng-wds` | Deferred (Phase 5b): modern PDFs | First N extracted lines | Custom license; \~1.5 TB, so stream a few shards |
 | [Open Images V7](https://storage.googleapis.com/openimages/web/factsfigures_v7.html) | `Fhrozen/openimages-narratives-v2` | Event-like personal photos (trips, food, parties, hikes, rooms) | First caption sentences; thumbnail | Photos CC BY 2.0 (keep author + URL), annotations CC BY 4.0; replaces VIST (no stated license) |
-| [YFCC15M](https://huggingface.co/datasets/mehdidc/yfcc15m) | `mehdidc/yfcc15m` | Camera models, timestamps, geo distributions | n/a (metadata only) | Per-photo CC licenses |
-| [The Stack v2](https://huggingface.co/datasets/bigcode/the-stack-v2) | `bigcode/the-stack-v2-train-smol-ids` | Real code-project folder layouts | File path list only | Gated: accept terms; Hub has ids + paths, contents live in Software Heritage |
-| [FMA](https://github.com/mdeff/fma) | `fma_metadata.zip` (+ Hub mirrors) | Music libraries | Artist, album, title, genre | Metadata CC BY 4.0; audio licensed per track |
+| [YFCC15M](https://huggingface.co/datasets/mehdidc/yfcc15m) | `mehdidc/yfcc15m` | Deferred (Phase 5b): camera models, timestamps, geo distributions | n/a (metadata only) | Per-photo CC licenses |
+| [The Stack v2](https://huggingface.co/datasets/bigcode/the-stack-v2) | `bigcode/the-stack-v2-train-smol-ids` | Deferred (Phase 5b): real code-project folder layouts | File path list only | Gated: accept terms; Hub has ids + paths, contents live in Software Heritage |
+| [FMA](https://github.com/mdeff/fma) | `fma_metadata.zip` (+ Hub mirrors) | Deferred (Phase 5b): music libraries | Artist, album, title, genre | Metadata CC BY 4.0; audio licensed per track |
 | [NL2SH](https://github.com/westenfelder/NL2SH) / [NL2Bash](https://huggingface.co/datasets/jiacheng-ye/nl2bash) | GitHub / `jiacheng-ye/nl2bash` | Optional SFT warm-up for shell syntax | n/a | Not used for rewards |
 
 Types no dataset above backs well (`essay`, `contract`, `medical_record`, the statements, `pay_stub`, `tax_form`, `lease`) get `synthetic` content built from the file's facts and event (Phase 5a).
@@ -475,6 +476,9 @@ Optional work deliberately left out of the phases above. Pick up only when a pha
 - **PersonaHub personas** (`persona_source: personahub`), with the teacher. Its CC-BY-NC-SA terms carry over to published data.
 - **Held-out archetypes** (small_business, parent, researcher): timeline templates, once the held-out split is chosen.
 - **`llm` and `metadata_level` config,** when a teacher or xattrs arrive.
-- **CORD receipts** (`naver-clova-ix/cord-v2`, CC-BY-4.0): real receipt photos for image-mode classification, if Phase 6 shows synthetic receipt pages are too easy. Only for receipts whose name and event don't fix a store, item, or currency (say a phone photo of a café receipt on a trip), so content can't contradict the file.
+- **CORD receipts** (`naver-clova-ix/cord-v2`, CC-BY-4.0): real receipt photos for image-mode classification, if Phase 6 shows synthetic receipt pages are too easy. Only for receipts whose name and event don't fix a store, item, or currency (charity receipts named only by year, or a phone photo of a café receipt on a trip), so content can't contradict the file.
 - **FMA music tags:** real artist, album, and genre names, drawn at generation time through the NameBank seam so paths and tags agree. Needs the metadata fetched before trees are generated, and a pinned copy for determinism.
+- **PDFA modern PDFs:** only if synthetic document pages prove too clean for image-mode classification; screen for personal data and pick documents that can't contradict their file names.
+- **YFCC metadata:** camera models and timestamp patterns to calibrate photo names and EXIF-like facts, if photo metadata looks too uniform.
+- **The Stack v2 layouts:** real code-project file paths for code trees, if generated repos look too regular (gated: accept the terms on the Hub).
 - **Compact task sets:** trees are stored as indented JSON (~47 MB per 1,000 tasks); compress or dedupe if sets grow large.
