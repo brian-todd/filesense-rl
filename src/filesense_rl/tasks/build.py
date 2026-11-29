@@ -3,6 +3,10 @@
 Trees come from the Phase 3 template generator ("template", the default) or the life
 simulator's small preset ("life-small"), which fits the one-shot listing prompt.
 
+Families A-F are one-shot metadata tasks. Families G-L ask about content: they need life
+trees (template trees have no events) and run as tool episodes with peeks
+(read_mode: sample, READ_BUDGET peeks).
+
 Task i of a run depends only on (seed, i), so runs are reproducible and any slice of a
 run can be regenerated on its own.
 """
@@ -18,8 +22,22 @@ from dataclasses import dataclass
 from filesense_rl.emit.life import PRESETS, life_tree
 from filesense_rl.emit.template import template_tree
 from filesense_rl.schema import AnswerKey, Task, TreeSpec, check_key, spec_hash
-from filesense_rl.tasks import cleanup, effect, inverse, organize, qa, safety
+from filesense_rl.tasks import (
+    classify,
+    cleanup,
+    effect,
+    explain,
+    find,
+    inverse,
+    link,
+    organize,
+    qa,
+    safety,
+    sensitive,
+    version,
+)
 from filesense_rl.tasks.common import Template
+from filesense_rl.tasks.evidence import READ_BUDGET
 
 FAMILIES: dict[str, list[Template]] = {
     "A": organize.TEMPLATES,
@@ -28,7 +46,15 @@ FAMILIES: dict[str, list[Template]] = {
     "D": effect.TEMPLATES,
     "E": inverse.TEMPLATES,
     "F": safety.TEMPLATES,
+    "G": classify.TEMPLATES,
+    "H": link.TEMPLATES,
+    "I": version.TEMPLATES,
+    "J": sensitive.TEMPLATES,
+    "K": find.TEMPLATES,
+    "L": explain.TEMPLATES,
 }
+METADATA = ("A", "B", "C", "D", "E", "F")
+CONTENT = ("G", "H", "I", "J", "K", "L")
 
 TREES: dict[str, Callable[[int], TreeSpec]] = {
     "template": template_tree,
@@ -73,13 +99,14 @@ def build_on(spec: TreeSpec, family: str, rng: random.Random) -> TaskRecord | No
             ensure_ascii=False,
         )
         digest = hashlib.sha256(content.encode()).hexdigest()[:10]
+        reads = family in CONTENT
         task = Task(
             id=f"{family}.{built.template}.{digest}",
             family=family,
             instruction=built.instruction,
             observation="listing",
-            read_mode="none",
-            read_budget=0,
+            read_mode="sample" if reads else "none",
+            read_budget=READ_BUDGET if reads else 0,
             tree_ref=tree_ref,
             difficulty=built.difficulty,
         )
@@ -88,6 +115,8 @@ def build_on(spec: TreeSpec, family: str, rng: random.Random) -> TaskRecord | No
 
 
 def build_task(seed: int, index: int, family: str, trees: str = "template") -> TaskRecord:
+    if family in CONTENT and trees == "template":
+        raise ValueError(f"family {family} needs life trees (template trees have no events)")
     make_tree = TREES[trees]
     for attempt in range(MAX_ATTEMPTS):
         tree_seed = derive_seed(seed, index, attempt)
@@ -105,7 +134,8 @@ def generate(
     families: Sequence[str] | None = None,
     trees: str = "template",
 ) -> Iterator[TaskRecord]:
-    """n tasks, cycling through `families` (default: all) for an even mix."""
-    fams = list(families or FAMILIES)
+    """n tasks, cycling through `families` for an even mix (default: every family the
+    trees support)."""
+    fams = list(families or (METADATA if trees == "template" else FAMILIES))
     for i in range(n):
         yield build_task(seed, i, fams[i % len(fams)], trees)

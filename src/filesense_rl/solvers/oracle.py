@@ -4,6 +4,9 @@ It writes explicit commands (one quoted `mv`/`rm`/`chmod` per file, `printf` for
 rather than clever one-liners, so it is correct on any name. It exists to prove that
 every task is solvable and that the verifiers give a perfect reply 1.0; idiomatic
 solutions for SFT come later (Phase 8).
+
+For content tasks (tool episodes), `oracle_answer` is the final answer text; it reads the
+key, so it never needs to peek.
 """
 
 from __future__ import annotations
@@ -15,7 +18,9 @@ from filesense_rl.render.response import script_response
 from filesense_rl.schema import (
     AnswerKey,
     AnswerPayload,
+    FieldsPayload,
     PredicatePayload,
+    ProbabilitiesPayload,
     StatePayload,
     TreeSpec,
 )
@@ -75,3 +80,19 @@ def oracle_response(key: AnswerKey, spec: TreeSpec) -> str:
         return script_response("rm -- " + " ".join(_q(p) for p in payload.eligible) + "\n")
     assert isinstance(payload, AnswerPayload)
     return script_response("printf '%s\\n' " + " ".join(_q(a) for a in payload.answer) + "\n")
+
+
+def oracle_answer(key: AnswerKey) -> str:
+    """The final answer a perfect model would give in a tool episode."""
+    payload = key.typed_payload()
+    if isinstance(payload, ProbabilitiesPayload):
+        return f"{payload.answer} 1.0\n"
+    if isinstance(payload, FieldsPayload):
+        lo, hi = payload.years
+        return (
+            f"event: {payload.event_type or 'none'}\n"
+            f"years: {lo}-{hi}\n"
+            f"types: {', '.join(t.value for t in payload.doc_types)}\n"
+        )
+    assert isinstance(payload, AnswerPayload)
+    return "".join(f"{a}\n" for a in payload.answer)

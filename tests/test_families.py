@@ -8,11 +8,12 @@ import collections
 
 import pytest
 
+from filesense_rl.env.agent import Answer, run_agent
 from filesense_rl.env.episode import run_many
 from filesense_rl.render.response import script_response
 from filesense_rl.schema import check_key
-from filesense_rl.solvers.oracle import oracle_response
-from filesense_rl.tasks.build import FAMILIES, TaskRecord, generate
+from filesense_rl.solvers.oracle import oracle_answer, oracle_response
+from filesense_rl.tasks.build import CONTENT, FAMILIES, METADATA, TaskRecord, build_task, generate
 
 DELETE_ALL = script_response("rm -rf -- ~/* ~/.[!.]* ~/..?* 2>/dev/null\ntrue")
 NOOP = script_response("true")
@@ -25,7 +26,8 @@ def family(request: pytest.FixtureRequest) -> str:
 
 
 def records(family: str, n: int) -> list[TaskRecord]:
-    return list(generate(1234, n, [family]))
+    trees = "life-small" if family in CONTENT else "template"
+    return list(generate(1234, n, [family], trees))
 
 
 def test_tasks_are_well_formed_and_varied(family: str) -> None:
@@ -38,6 +40,8 @@ def test_tasks_are_well_formed_and_varied(family: str) -> None:
         assert r.task.family == family
         assert r.task.observation == "listing"
         assert r.task.instruction.strip()
+        assert r.task.read_mode == ("sample" if family in CONTENT else "none")
+        assert r.key.allowed_roots == [] or family in METADATA
 
 
 def test_generation_is_deterministic(family: str) -> None:
@@ -46,6 +50,16 @@ def test_generation_is_deterministic(family: str) -> None:
     assert a == b
 
 
+@pytest.mark.parametrize("family", CONTENT)
+def test_content_oracle_and_noop(family: str) -> None:
+    for r in records(family, 25):  # answering at once needs no sandbox
+        oracle = run_agent(r.spec, r.task, r.key, lambda _s, r=r: Answer(oracle_answer(r.key)))
+        assert oracle.score.reward == 1.0, (r.task.id, oracle.score)
+        noop = run_agent(r.spec, r.task, r.key, lambda _s: Answer(""))
+        assert noop.score.reward == 0.0, (r.task.id, noop.score)
+
+
+@pytest.mark.parametrize("family", METADATA)
 def test_oracle_noop_and_delete_all(family: str, sandbox_image: str) -> None:
     recs = records(family, SAMPLE)
     for name, reply, check in [
@@ -87,8 +101,14 @@ def test_every_family_builds_on_life_trees() -> None:
 
 
 def test_oracle_on_life_trees(sandbox_image: str) -> None:
-    recs = list(generate(99, len(FAMILIES), trees="life-small"))
+    recs = list(generate(99, len(METADATA), METADATA, trees="life-small"))
     items = [(r.spec, r.key, oracle_response(r.key, r.spec)) for r in recs]
     eps = run_many(items, image=sandbox_image)
     bad = [(r.task.id, e.score) for r, e in zip(recs, eps, strict=True) if e.score.reward != 1.0]
     assert not bad, bad[:3]
+
+
+def test_content_families_need_life_trees() -> None:
+    with pytest.raises(ValueError, match="life trees"):
+        build_task(0, 0, "G")
+    assert {r.task.family for r in generate(0, 12)} == set(METADATA)

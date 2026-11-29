@@ -105,13 +105,21 @@ def _cmd_sandbox(args: argparse.Namespace) -> int:
 
 
 def _cmd_tasks_gen(args: argparse.Namespace) -> int:
-    from filesense_rl.tasks.build import FAMILIES, generate
+    from filesense_rl.tasks.build import CONTENT, FAMILIES, METADATA, generate
     from filesense_rl.tasks.store import DEFAULT_ROOT, save_task_set
 
-    families = args.families.split(",") if args.families else sorted(FAMILIES)
+    default = METADATA if args.trees == "template" else sorted(FAMILIES)
+    families = args.families.split(",") if args.families else list(default)
     unknown = [f for f in families if f not in FAMILIES]
     if unknown:
         print(f"filesense tasks gen: unknown families {unknown}", file=sys.stderr)
+        return 1
+    needs_life = [f for f in families if f in CONTENT]
+    if needs_life and args.trees == "template":
+        print(
+            f"filesense tasks gen: families {needs_life} need --trees life-small",
+            file=sys.stderr,
+        )
         return 1
     suffix = "" if args.trees == "template" else f"-{args.trees}"
     name = f"seed{args.seed}-n{args.n}-{''.join(families)}{suffix}"
@@ -212,7 +220,10 @@ def build_parser() -> argparse.ArgumentParser:
             g = tsub.add_parser("gen", help="generate a task set (a fresh tree per task)")
             g.add_argument("--n", type=int, default=1000, help="number of tasks (default 1000)")
             g.add_argument("--seed", type=int, default=0)
-            g.add_argument("--families", help="comma-separated letters (default: all)")
+            g.add_argument(
+                "--families",
+                help="comma-separated letters (default: A-F on template trees, A-L on life trees)",
+            )
             g.add_argument(
                 "--trees",
                 choices=["template", "life-small"],

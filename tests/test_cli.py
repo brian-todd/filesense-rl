@@ -112,6 +112,8 @@ def test_tasks_gen_on_life_trees(tmp_path: Path, capsys: pytest.CaptureFixture[s
 def test_tasks_gen_rejects_unknown_family(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["tasks", "gen", "--families", "A,Z"]) == 1
     assert "unknown families ['Z']" in capsys.readouterr().err
+    assert main(["tasks", "gen", "--families", "A,G"]) == 1
+    assert "need --trees life-small" in capsys.readouterr().err
 
 
 def test_tasks_check(

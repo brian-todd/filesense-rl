@@ -233,9 +233,11 @@ def score_answer(kind: str, payload: AnswerPayload, stdout: str, universe: set[s
         if items == payload.answer:
             return 1.0
         want = payload.answer[0]
-        if payload.folder_credit and len(items) == 1 and items[0] in universe:
-            same = posixpath.dirname(items[0]) == posixpath.dirname(want)
-            return payload.folder_credit if same else 0.0
+        folder = posixpath.dirname(want)
+        if payload.folder_credit and len(items) == 1 and items[0] in universe and folder:
+            # The folder itself, or another file in it.
+            near = folder in (items[0], posixpath.dirname(items[0]))
+            return payload.folder_credit if near else 0.0
         return 0.0
     return _f1(set(items), set(payload.answer), payload.beta)
 

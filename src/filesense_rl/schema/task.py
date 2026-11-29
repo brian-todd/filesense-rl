@@ -117,7 +117,7 @@ class AnswerPayload(SpecModel):
     answer_type: Literal["path", "int"]
     # kind="set": scored with F-beta; beta > 1 weighs recall (a missed item costs more).
     beta: float = Field(default=1.0, gt=0)
-    # kind="exact" paths: credit for a wrong path in the answer's folder.
+    # kind="exact" paths: credit for naming the answer's folder, or another file in it.
     folder_credit: float = Field(default=0.0, ge=0, lt=1)
 
     @model_validator(mode="after")

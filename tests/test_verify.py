@@ -280,6 +280,7 @@ def test_folder_credit() -> None:
     )
     assert run(k, text("Downloads/a.pdf\n")).reward == 1.0
     assert run(k, text("Downloads/b.pdf\n")).reward == 0.5
+    assert run(k, text("Downloads/\n")).reward == 0.5
     assert run(k, text("Documents/notes.md\n")).reward == 0.0
     assert run(k, text("Downloads/nope.pdf\n")).reward == 0.0  # must be a real file
     assert run(k, text("Downloads/b.pdf\nDownloads/setup.dmg\n")).reward == 0.0
