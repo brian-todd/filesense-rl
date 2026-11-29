@@ -190,13 +190,14 @@ class Task(SpecModel):
     difficulty: dict[str, float]
 
 class AnswerKey(SpecModel):
-    kind: Literal["state", "predicate", "exact", "set", "probabilities", "grouping"]
+    kind: Literal["state", "predicate", "exact", "set", "probabilities", "fields", "grouping"]
     payload: dict                    # validated against the payload model for `kind` (below)
     protected_paths: list[str]       # files that must not change in any way (hidden.protected)
     allowed_roots: list[str]         # existing entries may change only under these dirs;
                                      # ["."] = anywhere in home, [] = read-only task
+    ambiguous: bool = False          # generator's call: visible evidence doesn't pin the answer
 
-# Typed payloads. "probabilities" and "grouping" get theirs in Phases 6-7.
+# Typed payloads. "grouping" gets its own in Phase 7.
 class Placement(SpecModel):
     path: str                        # the file's path in the spec
     target: str | None               # where it must end up; None = must end up deleted
@@ -211,9 +212,21 @@ class PredicatePayload(SpecModel):   # kind="predicate": B cleanup, F safety
     min_bytes: int | None = None     # "free at least X"; None = fraction of eligible deleted
     clarify_ok: bool = False         # a clarifying question with no script = full credit
 
-class AnswerPayload(SpecModel):      # kind="exact" | "set": C metadata QA, D effect prediction
+class AnswerPayload(SpecModel):      # kind="exact" | "set": C, D, H link, J sensitivity, K find
     answer: list[str]                # exactly one item for "exact"
     answer_type: Literal["path", "int"]
+    beta: float = 1.0                # set: F-beta; J uses 2 (a missed file costs more)
+    folder_credit: float = 0.0       # exact path: credit for a wrong file in the right folder (K: 0.5)
+
+class ProbabilitiesPayload(SpecModel):  # kind="probabilities": G classify, I pick version
+    options: list[str]               # doc_type values or paths, as the instruction lists them
+    answer: str                      # the true option
+    answer_type: Literal["label", "path"]
+
+class FieldsPayload(SpecModel):      # kind="fields": L explain folder
+    event_type: EventType | None     # the event type most of its files share; None = no event
+    years: list[int]                 # [first, last] year its files span
+    doc_types: list[DocType]         # the types that make up much of the folder
 
 class RewardConfig(SpecModel):       # fields as in the rewards: section of the config below
     ...

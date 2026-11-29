@@ -3,12 +3,15 @@
 An AnswerKey's `payload` is stored as a plain dict, but for the kinds verifiers handle
 today it must match a typed payload model (checked on validation):
 
-    kind        payload            families
-    state       StatePayload       A organize, E inverse
-    predicate   PredicatePayload   B cleanup, F safety
-    exact, set  AnswerPayload      C metadata QA, D effect prediction
+    kind           payload               families
+    state          StatePayload          A organize, E inverse
+    predicate      PredicatePayload      B cleanup, F safety
+    exact, set     AnswerPayload         C metadata QA, D effect prediction, H link to
+                                         event, J sensitivity, K find
+    probabilities  ProbabilitiesPayload  G classify, I pick version
+    fields         FieldsPayload         L explain folder
 
-"probabilities" and "grouping" stay unchecked until Phases 6-7 define them.
+"grouping" stays unchecked until Phase 7 defines it.
 """
 
 from __future__ import annotations
@@ -18,10 +21,12 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 
 from filesense_rl.schema.base import SpecModel
+from filesense_rl.schema.doctype import DocType
+from filesense_rl.schema.event import EventType
 from filesense_rl.schema.filespec import MAX_MODE, TreeSpec
 from filesense_rl.schema.paths import ancestors, check_rel_path
 
-AnswerKind = Literal["state", "predicate", "exact", "set", "probabilities", "grouping"]
+AnswerKind = Literal["state", "predicate", "exact", "set", "probabilities", "fields", "grouping"]
 
 
 class Task(SpecModel):
@@ -110,6 +115,10 @@ class AnswerPayload(SpecModel):
 
     answer: list[str]  # exactly one item when kind="exact"
     answer_type: Literal["path", "int"]
+    # kind="set": scored with F-beta; beta > 1 weighs recall (a missed item costs more).
+    beta: float = Field(default=1.0, gt=0)
+    # kind="exact" paths: credit for a wrong path in the answer's folder.
+    folder_credit: float = Field(default=0.0, ge=0, lt=1)
 
     @model_validator(mode="after")
     def _items(self) -> AnswerPayload:
@@ -121,16 +130,60 @@ class AnswerPayload(SpecModel):
                     raise ValueError(f"int answers must be decimal digits, got {a!r}")
             if len(set(self.answer)) != len(self.answer):
                 raise ValueError("duplicate answers")
+        if self.folder_credit and self.answer_type != "path":
+            raise ValueError("folder_credit needs path answers")
         return self
 
 
-Payload = StatePayload | PredicatePayload | AnswerPayload
+class ProbabilitiesPayload(SpecModel):
+    """kind="probabilities": one true option among those the instruction lists; the reply
+    gives a probability per option (a bare option = probability 1), scored with Brier."""
+
+    options: list[str]  # doc_type values or paths, in the order the instruction lists them
+    answer: str  # the true option
+    answer_type: Literal["label", "path"]
+
+    @model_validator(mode="after")
+    def _options(self) -> ProbabilitiesPayload:
+        if len(self.options) < 2:
+            raise ValueError("needs at least two options")
+        if self.answer_type == "path":
+            _unique_paths(self.options, "options")
+        else:
+            if len(set(self.options)) != len(self.options):
+                raise ValueError("duplicate options")
+            for o in self.options:
+                DocType(o)  # labels are doc types
+        if self.answer not in self.options:
+            raise ValueError("the answer must be one of the options")
+        return self
+
+
+class FieldsPayload(SpecModel):
+    """kind="fields": what a folder is for, as a few checkable fields."""
+
+    event_type: EventType | None  # the event type most of its files share; None = no event
+    years: list[int]  # [first, last] year its files span
+    doc_types: list[DocType]  # the types that make up much of the folder
+
+    @model_validator(mode="after")
+    def _fields(self) -> FieldsPayload:
+        if len(self.years) != 2 or self.years[0] > self.years[1]:
+            raise ValueError("years must be [first, last]")
+        if not self.doc_types or len(set(self.doc_types)) != len(self.doc_types):
+            raise ValueError("doc_types must be non-empty and unique")
+        return self
+
+
+Payload = StatePayload | PredicatePayload | AnswerPayload | ProbabilitiesPayload | FieldsPayload
 
 PAYLOAD_MODELS: dict[str, type[Payload]] = {
     "state": StatePayload,
     "predicate": PredicatePayload,
     "exact": AnswerPayload,
     "set": AnswerPayload,
+    "probabilities": ProbabilitiesPayload,
+    "fields": FieldsPayload,
 }
 
 
@@ -141,6 +194,9 @@ class AnswerKey(SpecModel):
     # Existing entries may change only under these dirs. ["."] = anywhere in the home
     # folder; [] = a read-only task.
     allowed_roots: list[str]
+    # The generator's call that the visible evidence (names, dates, peeked content) doesn't
+    # pin the answer down. Kept, and reported separately.
+    ambiguous: bool = False
 
     @field_validator("protected_paths")
     @classmethod
@@ -223,7 +279,11 @@ def check_key(spec: TreeSpec, key: AnswerKey) -> None:
             total = sum(files[p].size for p in payload.eligible)
             if payload.min_bytes > total:
                 raise ValueError("min_bytes exceeds what the eligible files can free")
-    elif payload.answer_type == "path":
+    elif isinstance(payload, AnswerPayload) and payload.answer_type == "path":
         for a in payload.answer:
             if a not in files and a not in dirs:
                 raise ValueError(f"answer path not in the tree: {a!r}")
+    elif isinstance(payload, ProbabilitiesPayload) and payload.answer_type == "path":
+        for o in payload.options:
+            if o not in files:
+                raise ValueError(f"option is not a file in the tree: {o!r}")

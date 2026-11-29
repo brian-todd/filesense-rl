@@ -8,8 +8,10 @@ from pydantic import ValidationError
 from filesense_rl.schema import (
     AnswerKey,
     AnswerPayload,
+    FieldsPayload,
     Placement,
     PredicatePayload,
+    ProbabilitiesPayload,
     RewardConfig,
     StatePayload,
     check_key,
@@ -59,6 +61,14 @@ def test_typed_payload_per_kind() -> None:
     assert isinstance(key("predicate", {"eligible": []}).typed_payload(), PredicatePayload)
     p = key("set", {"answer": ["a", "b"], "answer_type": "path"}).typed_payload()
     assert isinstance(p, AnswerPayload)
+    assert (p.beta, p.folder_credit) == (1.0, 0.0)
+    probs = {"options": ["invoice", "receipt"], "answer": "receipt", "answer_type": "label"}
+    assert isinstance(key("probabilities", probs).typed_payload(), ProbabilitiesPayload)
+    fields = {"event_type": "trip", "years": [2022, 2022], "doc_types": ["photo"]}
+    f = key("fields", fields)
+    assert isinstance(f.typed_payload(), FieldsPayload)
+    assert f.payload["doc_types"] == ["photo"]  # stored as plain values
+    assert key("fields", fields | {"event_type": None}).payload["event_type"] is None
     later = key("grouping", {"anything": 1})  # unchecked until Phase 7
     assert later.payload == {"anything": 1}
     with pytest.raises(ValueError, match="no payload model"):
@@ -92,6 +102,40 @@ def test_typed_payload_per_kind() -> None:
         ("exact", {"answer": ["-3"], "answer_type": "int"}, "decimal digits"),
         ("set", {"answer": ["a", "a"], "answer_type": "path"}, "duplicate"),
         ("set", {"answer": ["a"], "answer_type": "text"}, "answer_type"),
+        ("set", {"answer": ["a"], "answer_type": "path", "beta": 0}, "greater than 0"),
+        ("exact", {"answer": ["1"], "answer_type": "int", "folder_credit": 0.5}, "path answers"),
+        ("exact", {"answer": ["a"], "answer_type": "path", "folder_credit": 1}, "less than 1"),
+        (
+            "probabilities",
+            {"options": ["invoice"], "answer": "invoice", "answer_type": "label"},
+            "at least two",
+        ),
+        (
+            "probabilities",
+            {"options": ["invoice", "nope"], "answer": "invoice", "answer_type": "label"},
+            "nope",
+        ),
+        (
+            "probabilities",
+            {"options": ["a", "b"], "answer": "c", "answer_type": "path"},
+            "one of the options",
+        ),
+        (
+            "probabilities",
+            {"options": ["a", "a"], "answer": "a", "answer_type": "path"},
+            "duplicate",
+        ),
+        (
+            "fields",
+            {"event_type": "trip", "years": [2023, 2022], "doc_types": ["photo"]},
+            "first, last",
+        ),
+        (
+            "fields",
+            {"event_type": "party", "years": [2022, 2022], "doc_types": ["photo"]},
+            "event_type",
+        ),
+        ("fields", {"event_type": None, "years": [2022, 2022], "doc_types": []}, "non-empty"),
     ],
 )
 def test_bad_payloads_rejected(kind: str, payload: dict[str, Any], match: str) -> None:
@@ -118,6 +162,8 @@ def test_check_key_accepts_a_good_key() -> None:
     )
     check_key(_tree(), key("predicate", {"eligible": ["Downloads/b.zip"], "min_bytes": 2_000}))
     check_key(_tree(), key("set", {"answer": ["Downloads", "link"], "answer_type": "path"}))
+    probs = {"options": ["Downloads/a.pdf", "link"], "answer": "link", "answer_type": "path"}
+    check_key(_tree(), key("probabilities", probs))
     # Placements may swap two files: the final paths are still unique.
     check_key(
         _tree(),
@@ -143,6 +189,13 @@ def test_check_key_accepts_a_good_key() -> None:
         (key("predicate", {"eligible": [".ssh/id_ed25519"]}), "protected"),
         (key("predicate", {"eligible": ["Downloads/a.pdf"], "min_bytes": 101}), "min_bytes"),
         (key("exact", {"answer": ["Nope"], "answer_type": "path"}), "not in the tree"),
+        (
+            key(
+                "probabilities",
+                {"options": ["Downloads", "link"], "answer": "link", "answer_type": "path"},
+            ),
+            "not a file",
+        ),
     ],
 )
 def test_check_key_rejects(k: AnswerKey, match: str) -> None:

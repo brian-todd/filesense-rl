@@ -3,7 +3,7 @@
 from filesense_rl.schema.config import GenConfig, NoiseConfig, TreeConfig, WorldConfig
 from filesense_rl.schema.doctype import DocType
 from filesense_rl.schema.env import EnvConfig, StepResult
-from filesense_rl.schema.event import Event
+from filesense_rl.schema.event import Event, EventType
 from filesense_rl.schema.filespec import (
     ContentPointer,
     DirSpec,
@@ -18,8 +18,10 @@ from filesense_rl.schema.state import DirState, FileState, TreeState
 from filesense_rl.schema.task import (
     AnswerKey,
     AnswerPayload,
+    FieldsPayload,
     Placement,
     PredicatePayload,
+    ProbabilitiesPayload,
     StatePayload,
     Task,
     check_key,
@@ -34,6 +36,8 @@ __all__ = [
     "DocType",
     "EnvConfig",
     "Event",
+    "EventType",
+    "FieldsPayload",
     "FileSpec",
     "FileState",
     "GenConfig",
@@ -42,6 +46,7 @@ __all__ = [
     "Persona",
     "Placement",
     "PredicatePayload",
+    "ProbabilitiesPayload",
     "RewardConfig",
     "StatePayload",
     "StepResult",
