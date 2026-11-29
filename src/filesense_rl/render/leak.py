@@ -13,9 +13,10 @@ thumbnail draws).
   made only of `vocab` words is skipped: the templates say those anyway.
 - **internal:** label field names and words for the key ("doc_type", "answer key",
   "ground truth"), which no context explains.
-- **unseen:** a content word (`findability.terms`, so plurals and case don't matter) that
-  is neither in the context nor in `vocab`, the words the rationale templates themselves
-  use. Short tokens (under 3 characters: flags, probabilities) are skipped.
+- **unseen:** a word (lowercased and singular, with no stop list, so "trip" or "project"
+  counts like any other) that is neither in the context nor in `vocab`, the words the
+  templates themselves use. Short tokens (under 3 characters: flags, probabilities) are
+  skipped.
 
 One-shot replies (bash scripts for A-F, which are metadata tasks) get the hidden and
 internal checks only: a script's words are bash, not claims.
@@ -28,7 +29,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from filesense_rl.rewards.findability import terms
+from filesense_rl.rewards.findability import YEAR, singular
 from filesense_rl.schema import Message, SFTExample, TreeSpec
 from filesense_rl.tasks.evidence import contains
 
@@ -38,6 +39,13 @@ INTERNAL = re.compile(
     r"ground truth|the oracle)\b",
     re.I,
 )
+
+
+def terms(text: str) -> set[str]:
+    """Every word, lowercased and singular, plus any year inside a date or a run of
+    digits. Unlike `findability.terms` it keeps every word: a claimed "trip" counts."""
+    low = text.lower()
+    return {singular(w) for w in re.split(r"[\W_]+", low) if w} | set(YEAR.findall(low))
 
 
 @dataclass(frozen=True)

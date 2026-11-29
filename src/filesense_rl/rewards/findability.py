@@ -51,10 +51,10 @@ KINDS: dict[str, tuple[str, ...]] = {
     **dict.fromkeys(("mp4", "mov"), ("video",)),
     **dict.fromkeys(("mp3", "m4a", "flac", "wav"), ("audio", "track")),
 }
-_YEAR = re.compile(r"(?<!\d)(19\d\d|20\d\d)(?=\d{4}(?!\d)|(?!\d))")
+YEAR = re.compile(r"(?<!\d)(19\d\d|20\d\d)(?=\d{4}(?!\d)|(?!\d))")
 
 
-def _norm(w: str) -> str:
+def singular(w: str) -> str:
     if w.endswith(("xes", "sses", "ches", "shes")):
         return w[:-2]
     if len(w) > 4 and w.endswith("ies"):
@@ -68,8 +68,8 @@ def terms(text: str) -> set[str]:
     """Content words, lowercased and singular, plus any year inside a date or a run of
     digits ("20210707_131952" -> "2021")."""
     low = text.lower()
-    out = {_norm(w) for w in re.split(r"[\W_]+", low) if w and w not in _STOP}
-    out |= set(_YEAR.findall(low))
+    out = {singular(w) for w in re.split(r"[\W_]+", low) if w and w not in _STOP}
+    out |= set(YEAR.findall(low))
     return out
 
 

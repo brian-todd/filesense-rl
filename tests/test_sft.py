@@ -102,3 +102,27 @@ def test_cli_build(sandbox_image: str, tmp_path: Path, capsys: pytest.CaptureFix
     assert manifest["examples"] == len(examples) > 0
     assert manifest["life_tasks"] == 4
     assert main([*args, "--content-root", str(tmp_path / "content")]) == 1  # not empty
+
+
+def test_order_follows_first_occurrence(built) -> None:
+    records, examples, _report, _root = built
+    first = {}
+    for i, r in enumerate(records):
+        first.setdefault(r.task.id, i)
+    positions = [first[e.task_id] for e in examples]
+    assert positions == sorted(positions)
+    assert examples[[e.family for e in examples].index("G")].task_id == records[6].task.id
+
+
+def test_episode_cut_off_at_the_step_limit_is_dropped(
+    sandbox_image: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A policy still calling tools at the step limit leaves no answer: dropped, not a crash."""
+    import filesense_rl.render.sft as sft
+    from filesense_rl.env.agent import ToolCall
+
+    monkeypatch.setattr(sft, "grounded_policy", lambda *_a, **_k: lambda _s: ToolCall("ls", []))
+    r = build_task(808, 12, "M", "life-small")
+    examples, report = build([r], resolver=Content(tmp_path), workers=1, image=sandbox_image)
+    assert examples == []
+    assert report.dropped == {("M", "step limit"): 1}

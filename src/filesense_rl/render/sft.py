@@ -7,7 +7,8 @@
   carry thumbnails; which ones is fixed by the task id.
 
 An example is kept only if it doesn't hard-fail, its task score is at least
-MIN_TASK_SCORE, and the leak check finds nothing. Examples are deduplicated by id.
+MIN_TASK_SCORE, its episode reached an answer within the step limit, and the leak check
+finds nothing. Examples are deduplicated by id.
 
     DIR/examples.jsonl   one SFTExample per line, canonical JSON, in task order
     DIR/manifest.json    how the set was made, and what was dropped and why
@@ -23,9 +24,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from filesense_rl.content.resolve import Resolver
+from filesense_rl.content.resolve import Resolver, peek_shows
 from filesense_rl.content.thumbnail import ThumbStore
-from filesense_rl.env.agent import Recorder, run_agents
+from filesense_rl.env.agent import Answer, Recorder, run_agents
 from filesense_rl.env.episode import run_many
 from filesense_rl.render.chat import episode_example, one_shot_example
 from filesense_rl.render.leak import leaks
@@ -65,8 +66,9 @@ def image_mode(task_id: str, share: float) -> bool:
 
 
 def image_texts(example: SFTExample, spec: TreeSpec, resolver: Resolver) -> dict[int, str]:
-    """What each image peek in `example` shows, as text (for the leak check): tool
-    message index -> the peeked file's text rendering."""
+    """What each image peek in `example` shows as text, for the leak check: tool message
+    index -> the lines a page thumbnail draws ("" for a photo, whose thumbnail shows no
+    text)."""
     by_path = {f.path: f for f in spec.files}
     out: dict[int, str] = {}
     for i, m in enumerate(example.messages):
@@ -75,27 +77,34 @@ def image_texts(example: SFTExample, spec: TreeSpec, resolver: Resolver) -> dict
         call = example.messages[i - 1].tool_calls or []
         args = call[0].function.arguments["args"] if call else []
         f = by_path.get(args[0]) if args else None
-        preview = resolver(spec, f, False) if f is not None else None
-        if preview is not None:
-            out[i] = preview.text
+        text = peek_shows(resolver, spec, f, True) if f is not None else None
+        if text:
+            out[i] = text
     return out
 
 
+Result = tuple[
+    int, TaskRecord, SFTExample | None, str
+]  # (record index, record, example, why dropped)
+
+
 def _one_shot(
-    records: Sequence[TaskRecord], workers: int, image: str | None
-) -> list[tuple[TaskRecord, SFTExample | None, str]]:
+    records: Sequence[tuple[int, TaskRecord]], workers: int, image: str | None
+) -> list[Result]:
     replies = []
-    for r in records:
+    for _i, r in records:
         if r.reference is not None:
             replies.append(("reference", script_response(r.reference)))
         else:
             replies.append(("oracle", oracle_response(r.key, r.spec)))
-    items = [(r.spec, r.key, reply) for r, (_src, reply) in zip(records, replies, strict=True)]
-    out: list[tuple[TaskRecord, SFTExample | None, str]] = []
+    items = [
+        (r.spec, r.key, reply) for (_i, r), (_src, reply) in zip(records, replies, strict=True)
+    ]
+    out: list[Result] = []
     eps = run_many(items, workers=workers, image=image)
-    for r, (src, reply), e in zip(records, replies, eps, strict=True):
+    for (i, r), (src, reply), e in zip(records, replies, eps, strict=True):
         if e.score.hard_fail is not None or e.score.task_score < MIN_TASK_SCORE:
-            out.append((r, None, "low score"))
+            out.append((i, r, None, "low score"))
             continue
         ex = one_shot_example(
             task_id=r.task.id,
@@ -105,39 +114,46 @@ def _one_shot(
             score=e.score.reward,
             source="reference" if src == "reference" else "oracle",
         )
-        out.append((r, ex, ""))
+        # One-shot replies get the hidden and internal checks only.
+        out.append((i, r, None, "leak") if leaks(ex, r.spec) else (i, r, ex, ""))
     return out
 
 
 def _episodes(
-    records: Sequence[TaskRecord],
+    records: Sequence[tuple[int, TaskRecord]],
     *,
     workers: int,
     image: str | None,
     resolver: Resolver,
     thumbs: ThumbStore | None,
     image_share: float,
-) -> list[tuple[TaskRecord, SFTExample | None, str]]:
-    out: list[tuple[TaskRecord, SFTExample | None, str]] = []
-    runs: dict[bool, list[tuple[TaskRecord, Recorder]]] = {False: [], True: []}
-    for r in records:
-        policy = grounded_policy(r)
-        if policy is None:
-            out.append((r, None, "no evidence"))
-            continue
+) -> list[Result]:
+    out: list[Result] = []
+    runs: dict[bool, list[tuple[int, TaskRecord, Recorder]]] = {False: [], True: []}
+    for i, r in records:
         images = thumbs is not None and r.task.family in CONTENT
-        runs[images and image_mode(r.task.id, image_share)].append((r, Recorder(policy)))
+        images = images and image_mode(r.task.id, image_share)
+        # The policy must know what this episode's peeks will show.
+        policy = grounded_policy(r, resolver, image=images)
+        if policy is None:
+            out.append((i, r, None, "no evidence"))
+            continue
+        runs[images].append((i, r, Recorder(policy)))
     for images, batch in runs.items():
         if not batch:
             continue
         env = EnvConfig(peek_render="image" if images else "text")
-        items = [(r.spec, r.task, r.key, rec) for r, rec in batch]
+        items = [(r.spec, r.task, r.key, rec) for _i, r, rec in batch]
         eps = run_agents(
             items, workers=workers, image=image, env=env, resolver=resolver, thumbs=thumbs
         )
-        for (r, rec), e in zip(batch, eps, strict=True):
+        for (i, r, rec), e in zip(batch, eps, strict=True):
+            done = bool(rec.actions) and isinstance(rec.actions[-1], Answer)
+            if not done or len(rec.actions) != len(e.steps) + 1:
+                out.append((i, r, None, "step limit"))  # cut off before its answer
+                continue
             if e.score.hard_fail is not None or e.score.task_score < MIN_TASK_SCORE:
-                out.append((r, None, "low score"))
+                out.append((i, r, None, "low score"))
                 continue
             ex = episode_example(
                 task_id=r.task.id,
@@ -148,9 +164,9 @@ def _episodes(
                 score=e.score.reward,
             )
             if leaks(ex, r.spec, VOCAB, image_texts(ex, r.spec, resolver)):
-                out.append((r, None, "leak"))
+                out.append((i, r, None, "leak"))
                 continue
-            out.append((r, ex, ""))
+            out.append((i, r, ex, ""))
     return out
 
 
@@ -165,12 +181,10 @@ def build(
 ) -> tuple[list[SFTExample], Report]:
     """Examples for `records`, in task order, deduplicated; and what happened to each."""
     report = Report()
-    shot = [r for r in records if r.task.family not in EPISODES]
-    tool = [r for r in records if r.task.family in EPISODES]
-    results = [  # one-shot replies: hidden and internal checks only
-        (r, None, "leak") if ex is not None and leaks(ex, r.spec) else (r, ex, why)
-        for r, ex, why in (_one_shot(shot, workers, image) if shot else [])
-    ]
+    indexed = list(enumerate(records))
+    shot = [(i, r) for i, r in indexed if r.task.family not in EPISODES]
+    tool = [(i, r) for i, r in indexed if r.task.family in EPISODES]
+    results = _one_shot(shot, workers, image) if shot else []
     if tool:
         results += _episodes(
             tool,
@@ -180,11 +194,10 @@ def build(
             thumbs=thumbs,
             image_share=image_share,
         )
-    order = {r.task.id: i for i, r in enumerate(records)}
-    results.sort(key=lambda t: order[t[0].task.id])
+    results.sort(key=lambda t: t[0])
     seen: set[str] = set()
     examples: list[SFTExample] = []
-    for r, ex, why in results:
+    for _i, r, ex, why in results:
         fam = r.task.family
         report.tasks[fam] += 1
         if ex is None:
