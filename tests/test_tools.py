@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from filesense_rl.content.resolve import Preview
+from filesense_rl.content.thumbnail import ThumbStore, page_png
 from filesense_rl.env.docker import DockerSandbox
 from filesense_rl.env.sandbox import helper
 from filesense_rl.env.tools import ToolEnv, truncate
@@ -33,19 +35,22 @@ def _spec() -> TreeSpec:
     )
 
 
-def resolver(f: FileSpec) -> str | None:
-    return None if f.path.endswith(".log") else f"contents of {f.path}"
+def resolver(_spec: TreeSpec, f: FileSpec, image: bool) -> Preview | None:
+    if f.path.endswith(".log"):
+        return None
+    drawable = image and f.path.startswith("docs/")  # other files are text-only
+    return Preview(f"contents of {f.path}", page_png(f.path) if drawable else None)
 
 
 @pytest.fixture
 def make_env(sandbox_image: str) -> Iterator:
     boxes: list[DockerSandbox] = []
 
-    def make(**cfg) -> ToolEnv:
+    def make(thumbs: ThumbStore | None = None, **cfg) -> ToolEnv:
         sb = DockerSandbox(_spec(), EnvConfig(**cfg), image=sandbox_image)
         sb.start()
         boxes.append(sb)
-        return ToolEnv(sb, resolver=resolver)
+        return ToolEnv(sb, resolver=resolver, thumbs=thumbs)
 
     yield make
     for sb in boxes:
@@ -261,6 +266,26 @@ def test_read_budget_is_enforced(make_env) -> None:
     assert third.refused is not None
     assert "read budget exhausted (2/2" in third.refused
     assert env.peeks_used == 2
+
+
+def test_peek_image_mode_returns_thumbnails(make_env, tmp_path: Path) -> None:
+    store = ThumbStore(tmp_path)
+    env = make_env(read_mode="full", peek_render="image", thumbs=store)
+    assert not store.root.exists()  # nothing on disk until a peek
+    step = env.call("peek", ["docs/a.txt"])
+    assert step.peeked
+    assert step.stdout == ""
+    assert step.image is not None
+    assert store.get(step.image) == page_png("docs/a.txt")
+    text_only = env.call("peek", ["has space.txt"])  # can't be drawn: falls back to text
+    assert text_only.image is None
+    assert text_only.stdout == "contents of has space.txt\n"
+    assert env.peeks_used == 2
+
+
+def test_peek_image_mode_needs_a_store(make_env) -> None:
+    with pytest.raises(ValueError, match="ThumbStore"):
+        make_env(read_mode="full", peek_render="image")
 
 
 # --------------------------------------------------------- episode limits --

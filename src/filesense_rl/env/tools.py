@@ -3,16 +3,19 @@
 Tools take an argv (the arguments after the tool name) and never go through a shell.
 `ls`, `find`, `stat`, `du`, `mkdir`, `mv`, and `cp` are the real GNU programs, so their
 output is exactly what a user would see. `rm` moves operands into ~/.Trash. `peek` returns
-a file's content rendering, subject to `read_mode` and `read_budget`.
+a file's content rendering, subject to `read_mode` and `read_budget`: text on stdout, or
+with `peek_render: image` a thumbnail (StepResult.image, kept in a ThumbStore) for files
+whose source can draw one.
 """
 
 from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from filesense_rl.content.resolve import Resolver, no_content
+from filesense_rl.content.thumbnail import ThumbStore
 from filesense_rl.env.docker import (
     HELPER,
     HOME,
@@ -21,7 +24,7 @@ from filesense_rl.env.docker import (
     ExecResult,
     SandboxError,
 )
-from filesense_rl.schema import EnvConfig, FileSpec, StepResult, TreeSpec, TreeState
+from filesense_rl.schema import EnvConfig, StepResult, TreeSpec, TreeState
 
 SYSTEM_TOOLS = ("ls", "find", "stat", "du", "mkdir", "mv", "cp")
 TOOLS = (*SYSTEM_TOOLS, "rm", "peek")
@@ -31,14 +34,6 @@ TOOLS = (*SYSTEM_TOOLS, "rm", "peek")
 FIND_FORBIDDEN = frozenset(
     {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
 )
-
-# Content rendering for peek. Returns None when a file has nothing to show.
-# Phase 5 supplies real adapters; until then nothing is bound.
-ContentResolver = Callable[[FileSpec], "str | None"]
-
-
-def no_content(_f: FileSpec) -> str | None:
-    return None
 
 
 def _decode(data: bytes) -> str:
@@ -71,12 +66,16 @@ class ToolEnv:
     def __init__(
         self,
         sandbox: DockerSandbox,
-        resolver: ContentResolver = no_content,
+        resolver: Resolver = no_content,
+        thumbs: ThumbStore | None = None,
     ) -> None:
         self.sandbox = sandbox
         self.spec: TreeSpec = sandbox.spec
         self.cfg: EnvConfig = sandbox.cfg
+        if self.cfg.peek_render == "image" and thumbs is None:
+            raise ValueError("peek_render: image needs a ThumbStore to keep thumbnails in")
         self.resolver = resolver
+        self.thumbs = thumbs
         self.steps: list[StepResult] = []
         self.peeks_used = 0
 
@@ -153,7 +152,9 @@ class ToolEnv:
     def _peek(self, index: int, args: list[str]) -> StepResult:
         t0 = time.monotonic()
 
-        def result(stdout: str, stderr: str, code: int, *, peeked: bool = False) -> StepResult:
+        def result(
+            stdout: str, stderr: str, code: int, *, peeked: bool = False, image: str | None = None
+        ) -> StepResult:
             return StepResult(
                 index=index,
                 tool="peek",
@@ -162,6 +163,7 @@ class ToolEnv:
                 stderr=stderr,
                 exit_code=code,
                 peeked=peeked,
+                image=image,
                 duration_s=time.monotonic() - t0,
             )
 
@@ -186,11 +188,16 @@ class ToolEnv:
             return result("", f"peek: '{shown}': Is a directory\n", 1)
         file_id = info["id"]
         known = file_id is not None and file_id.isdigit() and int(file_id) < len(self.spec.files)
-        text = self.resolver(self.spec.files[int(file_id)]) if known else None
-        if text is None:
+        want_image = self.cfg.peek_render == "image"
+        preview = (
+            self.resolver(self.spec, self.spec.files[int(file_id)], want_image) if known else None
+        )
+        if preview is None:
             return result("", f"peek: '{shown}': no preview available\n", 1)
         self.peeks_used += 1
-        text = text if text.endswith("\n") else text + "\n"
+        if want_image and preview.image is not None and self.thumbs is not None:
+            return result("", "", 0, peeked=True, image=self.thumbs.put(preview.image))
+        text = preview.text if preview.text.endswith("\n") else preview.text + "\n"
         out, _cut = truncate(text, self.cfg.output_limit_bytes)
         return result(out, "", 0, peeked=True)
 

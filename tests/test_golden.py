@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from filesense_rl.content.resolve import Preview
 from filesense_rl.env.docker import DockerSandbox
 from filesense_rl.env.tools import ToolEnv
 from filesense_rl.schema import DirSpec, EnvConfig, FileSpec, StepResult, TreeSpec
@@ -67,8 +68,10 @@ def golden_spec() -> TreeSpec:
     )
 
 
-def resolver(f: FileSpec) -> str | None:
-    return f"[synthetic preview of {f.path}]" if f.path.endswith((".docx", ".md")) else None
+def resolver(_spec: TreeSpec, f: FileSpec, _image: bool) -> Preview | None:
+    if f.path.endswith((".docx", ".md")):
+        return Preview(f"[synthetic preview of {f.path}]")
+    return None
 
 
 READ_ONLY = [
