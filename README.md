@@ -29,6 +29,12 @@ uv run filesense tasks gen --n 1000 --trees life-small  # tasks on life-simulato
 uv run filesense tasks check <dir> --solver oracle    # rewards per family, in the sandbox
 ```
 
+File content for `peek` is synthetic by default. Real photos come from Open Images:
+
+```sh
+uv run filesense content fetch photos   # ~5 GB streamed, 46 MB kept in /data/projects/filesense-rl/cache/content
+```
+
 Generated data (caches, materialized trees, downloaded content) lives outside the repository, in
 `/data/projects/filesense-rl`. Nothing under `data/` is committed.
 
