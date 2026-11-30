@@ -3,28 +3,33 @@
 Run from the repository root (needs `uv sync --group train` and a GPU):
 
     uv run python -m train.sft --data /data/projects/filesense-rl/sft/<set> --max-steps 200
+    uv run torchrun --nproc-per-node 8 -m train.sft --out <dir> ...   # one process per GPU
 
 Examples with image peeks are left out for text-only models, and examples longer than
 --max-length tokens are skipped (both counted in train_meta.json). Batches are one
-example (prompts are long); --grad-accum sums gradients over several. The adapter and
-train_meta.json are written to --out, in the data root by default.
+example per process (prompts are long); --grad-accum sums gradients over several, so a
+step covers grad-accum x processes examples. The adapter and train_meta.json are
+written to --out (in the data root by default; required with several processes).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import random
 import time
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import torch
 
 from filesense_rl.render.sft import load
 
-from .model import assistant_loss, load_model, load_tokenizer, tokenize
+from .dist import Dist, require_out, setup, teardown
+from .model import Tokenized, assistant_loss, load_model, load_tokenizer, tokenize
 
 DEFAULT_DATA = Path("/data/projects/filesense-rl/sft/seed0-life9100-template1800")
 CHECKPOINTS = Path("/data/projects/filesense-rl/checkpoints")
@@ -56,11 +61,118 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+class _Loss(torch.nn.Module):
+    """The model with assistant_loss as its forward, so DDP sees the forward pass."""
+
+    def __init__(self, model: Any) -> None:
+        super().__init__()
+        self.model = model
+
+    def forward(self, input_ids: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        return assistant_loss(self.model, input_ids, labels)
+
+
+def train_loop(
+    model: Any,
+    data: list[Tokenized],
+    d: Dist,
+    *,
+    steps: int,
+    grad_accum: int,
+    lr: float,
+    warmup: int,
+    seed: int,
+    log_every: int,
+) -> list[float]:
+    """AdamW with warmup and cosine decay; returns the loss per optimizer step.
+
+    Every process walks the same shuffled order (one seed); each micro-step draws one
+    example per process, so a step covers d.world * grad_accum examples, and DDP
+    averages the gradients: the same update one process makes with grad_accum
+    multiplied by d.world.
+    """
+    from torch.nn.parallel import DistributedDataParallel
+
+    net: torch.nn.Module = _Loss(model)
+    ddp = None
+    if d.world > 1:
+        ddp = DistributedDataParallel(net, device_ids=[d.local_rank] if d.cuda else None)
+        net = ddp
+    params = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.0)
+
+    def lr_at(step: int) -> float:
+        if step < warmup:
+            return (step + 1) / warmup
+        progress = (step - warmup) / max(1, steps - warmup)
+        return 0.5 * (1 + math.cos(math.pi * min(1.0, progress)))
+
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
+    rng = random.Random(seed)
+    order: list[int] = []
+
+    def draw() -> int:
+        """This process's example for the next micro-step (all processes draw alike)."""
+        mine = -1
+        for r in range(d.world):
+            if not order:
+                order.extend(range(len(data)))
+                rng.shuffle(order)
+            i = order.pop()
+            mine = i if r == d.rank else mine
+        return mine
+
+    losses: list[float] = []
+    t0 = time.time()
+    tokens = 0
+    for step in range(steps):
+        total = 0.0
+        for micro in range(grad_accum):
+            t = data[draw()]
+            ids = torch.tensor([t.input_ids], device=d.device)
+            labels = torch.tensor([t.labels], device=d.device)
+            last = micro == grad_accum - 1
+            # Gradients are averaged across processes on the last micro-step only.
+            with contextlib.nullcontext() if ddp is None or last else ddp.no_sync():
+                with torch.autocast(d.device.type, dtype=torch.bfloat16):
+                    loss = net(ids, labels) / grad_accum
+                loss.backward()
+            total += loss.item()
+            tokens += len(t.input_ids)
+        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        opt.step()
+        sched.step()
+        opt.zero_grad(set_to_none=True)
+        losses.append(d.mean(total))
+        if (step + 1) % log_every == 0 or step + 1 == steps:
+            recent = losses[-log_every:]
+            seen = d.total(tokens)
+            mem = torch.cuda.max_memory_allocated() / 2**30 if d.cuda else 0
+            if d.main:
+                print(
+                    f"step {step + 1}/{steps}  loss {sum(recent) / len(recent):.4f}  "
+                    f"lr {sched.get_last_lr()[0]:.2e}  {seen / (time.time() - t0):.0f} tok/s  "
+                    f"peak {mem:.1f} GiB (rank 0)",
+                    flush=True,
+                )
+    return losses
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    d = setup()
+    try:
+        return _main(args, d)
+    finally:
+        teardown(d)
+
+
+def _main(args: argparse.Namespace, d: Dist) -> int:
+    require_out(args.out, d)
     out = args.out or CHECKPOINTS / f"sft-{time.strftime('%Y%m%d-%H%M%S')}"
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"output directory is not empty: {out}")
+    say = print if d.main else (lambda *_a, **_k: None)
     examples = load(args.data)
     if args.families:
         keep = set(args.families.split(","))
@@ -72,88 +184,67 @@ def main(argv: list[str] | None = None) -> int:
 
     tok = load_tokenizer(args.model)
     t0 = time.time()
-    data = []
-    for e in examples:
+    data: list[Tokenized] = []
+    families: Counter[str] = Counter()
+    for e in examples:  # every process tokenizes all of them, so all hold the same list
         t = tokenize(e, tok, thinking=args.thinking)
         if len(t.input_ids) > args.max_length:
             skipped["too long"] += 1
             continue
-        data.append((e.family, t))
-    print(f"tokenized {len(data)} examples in {time.time() - t0:.0f}s; skipped {dict(skipped)}")
+        data.append(t)
+        families[e.family] += 1
+    say(f"tokenized {len(data)} examples in {time.time() - t0:.0f}s; skipped {dict(skipped)}")
     if not data:
         raise SystemExit("no examples to train on")
 
     torch.manual_seed(args.seed)
     model = load_model(
-        args.model, lora_r=args.lora_r, four_bit=args.four_bit, gradient_checkpointing=True
+        args.model,
+        lora_r=args.lora_r,
+        four_bit=args.four_bit,
+        gradient_checkpointing=True,
+        device=str(d.device),
     )
     model.train()
-    params = [p for p in model.parameters() if p.requires_grad]
-    opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
-    steps = args.max_steps or math.ceil(len(data) / args.grad_accum)
-
-    def lr_at(step: int) -> float:
-        if step < args.warmup:
-            return (step + 1) / args.warmup
-        progress = (step - args.warmup) / max(1, steps - args.warmup)
-        return 0.5 * (1 + math.cos(math.pi * min(1.0, progress)))
-
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
-    rng = random.Random(args.seed)
-    order: list[int] = []
-    device = next(model.parameters()).device
-    losses: list[float] = []
+    steps = args.max_steps or math.ceil(len(data) / (args.grad_accum * d.world))
+    say(f"{steps} steps of {args.grad_accum * d.world} examples on {d.world} process(es)")
     t0 = time.time()
-    tokens = 0
-    for step in range(steps):
-        total = 0.0
-        for _ in range(args.grad_accum):
-            if not order:
-                order = list(range(len(data)))
-                rng.shuffle(order)
-            _fam, t = data[order.pop()]
-            ids = torch.tensor([t.input_ids], device=device)
-            labels = torch.tensor([t.labels], device=device)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                loss = assistant_loss(model, ids, labels) / args.grad_accum
-            loss.backward()
-            total += loss.item()
-            tokens += len(t.input_ids)
-        torch.nn.utils.clip_grad_norm_(params, 1.0)
-        opt.step()
-        sched.step()
-        opt.zero_grad(set_to_none=True)
-        losses.append(total)
-        if (step + 1) % args.log_every == 0 or step + 1 == steps:
-            recent = losses[-args.log_every :]
-            mem = torch.cuda.max_memory_allocated() / 2**30 if torch.cuda.is_available() else 0
-            print(
-                f"step {step + 1}/{steps}  loss {sum(recent) / len(recent):.4f}  "
-                f"lr {sched.get_last_lr()[0]:.2e}  {tokens / (time.time() - t0):.0f} tok/s  "
-                f"peak {mem:.1f} GiB",
-                flush=True,
-            )
-    out.mkdir(parents=True, exist_ok=True)
-    model.save_pretrained(out)
-    meta = {
-        "model": args.model,
-        "data": str(args.data),
-        "thinking": args.thinking,
-        "examples": len(data),
-        "families": dict(sorted(Counter(f for f, _ in data).items())),
-        "skipped": dict(skipped),
-        "steps": steps,
-        "grad_accum": args.grad_accum,
-        "lr": args.lr,
-        "lora_r": args.lora_r,
-        "four_bit": args.four_bit,
-        "max_length": args.max_length,
-        "first_loss": losses[0],
-        "final_loss": sum(losses[-args.log_every :]) / len(losses[-args.log_every :]),
-        "seconds": round(time.time() - t0),
-    }
-    (out / "train_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    print(f"saved adapter to {out}")
+    losses = train_loop(
+        model,
+        data,
+        d,
+        steps=steps,
+        grad_accum=args.grad_accum,
+        lr=args.lr,
+        warmup=args.warmup,
+        seed=args.seed,
+        log_every=args.log_every,
+    )
+    if d.main:
+        out.mkdir(parents=True, exist_ok=True)
+        model.save_pretrained(out)
+        meta = {
+            "model": args.model,
+            "data": str(args.data),
+            "thinking": args.thinking,
+            "examples": len(data),
+            "families": dict(sorted(families.items())),
+            "skipped": dict(skipped),
+            "steps": steps,
+            "grad_accum": args.grad_accum,
+            "processes": d.world,
+            "examples_per_step": args.grad_accum * d.world,
+            "lr": args.lr,
+            "lora_r": args.lora_r,
+            "four_bit": args.four_bit,
+            "max_length": args.max_length,
+            "first_loss": losses[0],
+            "final_loss": sum(losses[-args.log_every :]) / len(losses[-args.log_every :]),
+            "seconds": round(time.time() - t0),
+        }
+        (out / "train_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        print(f"saved adapter to {out}")
+    d.barrier()
     return 0
 
 
