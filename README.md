@@ -40,6 +40,17 @@ leak check finds nothing:
 uv run filesense sft build --seed 0   # ~10,900 tasks -> /data/projects/filesense-rl/sft/...
 ```
 
+Training and eval (Phase 9) need the optional `train` group (torch, transformers, peft,
+bitsandbytes, TRL), a GPU, and Docker. Weights and checkpoints go to the data root:
+
+```sh
+uv sync --group train
+uv run python -m train.sft --max-steps 200            # LoRA SFT on an sft build (--no-thinking drops rationales)
+uv run python -m train.grpo --adapter <sft adapter>   # GRPO on one-shot tasks, sandbox reward
+uv run filesense eval --tasks <task set> ... --adapter <adapter>   # accuracy per family, by peeks
+uv run python -m train.small --eval-limit 13           # the whole small config on a 0.5B model
+```
+
 File content for `peek` is synthetic by default. Real photos come from Open Images:
 
 ```sh

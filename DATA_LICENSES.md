@@ -26,6 +26,17 @@ content.
   images. If generated data is ever published, keep it to pointers, and attribute authors
   if any thumbnail is shared.
 
+## Model weights
+
+Weights are downloaded into `/data/projects/filesense-rl/cache/hf` for training and eval,
+and never committed. Adapters trained from them carry the base model's license.
+
+- **Qwen2.5-0.5B-Instruct** ([`Qwen/Qwen2.5-0.5B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct)):
+  Apache-2.0. The 0.5B stand-in for Phase 9's small end-to-end config (text only).
+- **Gemma 4 E2B** ([`google/gemma-4-E2B-it`](https://huggingface.co/google/gemma-4-E2B-it)):
+  Apache-2.0. The base model for full runs (not downloaded yet). Its chat template was read
+  from the Hub to check the SFT format.
+
 ## Dropped sources
 
 - **RVL-CDIP:** real litigation records whose personal data is only partly redacted;
