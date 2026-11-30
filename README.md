@@ -51,6 +51,15 @@ uv run filesense eval --tasks <task set> ... --adapter <adapter>   # accuracy pe
 uv run python -m train.small --eval-limit 13           # the whole small config on a 0.5B model
 ```
 
+On several GPUs, start SFT or GRPO with `torchrun` (part of torch), one process per GPU;
+`--out` is then required. A step covers `--grad-accum` x GPUs examples (SFT) or prompt
+groups (GRPO), so lower `--grad-accum` to keep the same batch:
+
+```sh
+uv run torchrun --nproc-per-node 8 -m train.sft --grad-accum 1 --out /data/projects/filesense-rl/checkpoints/sft-8gpu
+uv run torchrun --nproc-per-node 8 -m train.grpo --adapter <sft adapter> --out <dir>
+```
+
 File content for `peek` is synthetic by default. Real photos come from Open Images:
 
 ```sh

@@ -6,10 +6,13 @@ episodes (G-M) come later. Run from the repository root, usually from an SFT ada
 
     uv run python -m train.grpo --adapter /data/projects/filesense-rl/checkpoints/<sft> \\
         --max-steps 20
+    uv run torchrun --nproc-per-node 8 -m train.grpo --out <dir> ...   # one process per GPU
 
 Tasks are generated on the train split with their own seed (not the SFT or eval seeds).
 Prompts longer than --max-prompt-tokens are left out, to fit small GPUs. The adapter,
-the reward per step, and grpo_meta.json are written to --out.
+the reward per step, and grpo_meta.json are written to --out (required with several
+processes). On several GPUs, TRL spreads each step's prompt groups over the processes,
+and each process runs its own completions' sandboxes (--workers each).
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from filesense_rl.tasks.build import METADATA, generate
 from filesense_rl.tasks.splits import SPLITS
 
 from .chat import parse_reply
+from .dist import from_env, local_device, require_out
 from .model import load_model, load_tokenizer
 from .sft import CHECKPOINTS, SMALL_MODEL
 
@@ -64,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     from trl import GRPOConfig, GRPOTrainer
 
     args = parse_args(argv)
+    d = from_env()  # TRL (through accelerate) joins the process group itself
+    require_out(args.out, d)
     out = args.out or CHECKPOINTS / f"grpo-{time.strftime('%Y%m%d-%H%M%S')}"
     tok = load_tokenizer(args.model)
     records, rows = [], []
@@ -75,7 +81,8 @@ def main(argv: list[str] | None = None) -> int:
             continue
         rows.append({"prompt": prompt, "task": len(records)})
         records.append(r)
-    print(f"{len(records)} of {args.tasks} tasks fit in {args.max_prompt_tokens} prompt tokens")
+    if d.main:
+        print(f"{len(records)} of {args.tasks} tasks fit in {args.max_prompt_tokens} prompt tokens")
     image = ensure_image()
 
     def sandbox_reward(prompts, completions, task, **_kw) -> list[float | None]:
@@ -90,8 +97,9 @@ def main(argv: list[str] | None = None) -> int:
         adapter=args.adapter,
         lora_r=args.lora_r,
         gradient_checkpointing=True,
+        device=local_device(),
     )
-    if args.adapter is None:
+    if args.adapter is None and d.main:
         model.print_trainable_parameters()
     cfg = GRPOConfig(
         output_dir=str(out),
@@ -122,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.time()
     trainer.train()
     trainer.save_model(str(out))
+    if not trainer.is_world_process_zero():
+        return 0
     curve = [
         {"step": h["step"], "reward": h["reward"]}
         for h in trainer.state.log_history
@@ -135,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         "trees": args.trees,
         "max_steps": args.max_steps,
         "num_generations": args.num_generations,
+        "processes": d.world,
         "lr": args.lr,
         "beta": args.beta,
         "reward_curve": curve,

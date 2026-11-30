@@ -542,7 +542,7 @@ None of these block Phases 0–3. Make each call before the phase that needs it.
 
 Optional work deliberately left out of the phases above. Pick up only when a phase needs it.
 
-- **Multi-GPU training:** `train/sft.py` is a single-GPU loop (DDP via `accelerate` next); `train/grpo.py` runs under `accelerate launch` through TRL. Gemma 4 E2B loads as an image-text-to-text model, so `load_model` needs its processor and model class, and image peeks need its image inputs. Eval runs one episode at a time; batch it, or serve the model with vLLM, for large eval sets.
+- **Multi-GPU training:** SFT and GRPO run under `torchrun`, one process per GPU (`train/dist.py`): SFT through torch's DDP (no new dependency; a CPU test checks two processes match one with double accumulation), GRPO through TRL. Not yet run on a multi-GPU machine. Gemma 4 E2B loads as an image-text-to-text model, so `load_model` needs its processor and model class, and image peeks need its image inputs. Eval runs one episode at a time; batch it, or serve the model with vLLM, for large eval sets.
 - **Tool-episode GRPO (G–M):** multi-turn rollouts through `ToolEnv` (TRL's `rollout_func` or `environment_factory`), with the reward from `run_agent`.
 - **Unsafe local runner:** run commands without the sandbox, behind an explicit flag (the README promises this). Optional, near the end.
 - **Sandbox throughput:** a pool of warm containers, if GRPO rollouts across GPUs are bottlenecked on sandbox start (~0.3 s) or per-call latency (~50 ms).
