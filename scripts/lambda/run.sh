@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# The full 0.5B run on every GPU: base eval, SFT (about one epoch), eval, GRPO, eval,
+# then summary.md. Run it inside tmux (CHECKLIST.md). From the repository root:
+#
+#   bash scripts/lambda/run.sh [OUT]      # OUT: an earlier run's dir, to resume it
+#
+# Settings can be overridden from the environment (defaults below). A step covers
+# SFT_BATCH examples in SFT (grad-accum = SFT_BATCH / GPUS) and GPUS x 2 prompt
+# groups of 4 completions in GRPO.
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+cd "$(dirname "$0")/../.."
+
+DATA=/data/projects/filesense-rl
+GPUS=${GPUS:-$(nvidia-smi -L | wc -l)}
+SFT_BATCH=${SFT_BATCH:-32}
+SFT_STEPS=${SFT_STEPS:-320}     # ~10.3k examples of <= 16k tokens / 32 = about one epoch
+GRPO_STEPS=${GRPO_STEPS:-100}
+GRPO_TASKS=${GRPO_TASKS:-1024}
+EVAL_LIMIT=${EVAL_LIMIT:-}       # first N tasks of each eval set (default: all)
+(( SFT_BATCH % GPUS == 0 )) || { echo "SFT_BATCH ($SFT_BATCH) must divide by GPUS ($GPUS)" >&2; exit 1; }
+
+if [ -n "${1:-}" ]; then
+  OUT=$1
+  resume=(--resume)
+else
+  OUT=$DATA/checkpoints/run-$(date +%Y%m%d-%H%M%S)
+  resume=()
+fi
+echo "run on $GPUS GPU(s) -> $OUT"
+echo "SFT $SFT_STEPS steps x $SFT_BATCH examples; GRPO $GRPO_STEPS steps on $GRPO_TASKS tasks"
+limit=()
+[ -n "$EVAL_LIMIT" ] && limit=(--eval-limit "$EVAL_LIMIT")
+uv run python -m train.small --gpus "$GPUS" --out "$OUT" "${resume[@]}" "${limit[@]}" \
+  --sft-steps "$SFT_STEPS" --sft-grad-accum $((SFT_BATCH / GPUS)) --grpo-steps "$GRPO_STEPS" \
+  --sft-extra "--max-length 16384 --log-every 10" \
+  --grpo-extra "--tasks $GRPO_TASKS --max-prompt-tokens 12288 --max-completion 768" \
+  2>&1 | tee -a "$OUT.log"
+echo "RUN OK: $OUT"

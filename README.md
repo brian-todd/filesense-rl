@@ -60,6 +60,10 @@ uv run torchrun --nproc-per-node 8 -m train.sft --grad-accum 1 --out /data/proje
 uv run torchrun --nproc-per-node 8 -m train.grpo --adapter <sft adapter> --out <dir>
 ```
 
+`train.small --gpus N` runs every stage that way, eval included. For a rented
+multi-GPU machine, `scripts/lambda/` has setup, smoke-test and run scripts and a
+checklist (`scripts/lambda/CHECKLIST.md`).
+
 File content for `peek` is synthetic by default. Real photos come from Open Images:
 
 ```sh
