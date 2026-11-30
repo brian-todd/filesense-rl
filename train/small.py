@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -38,7 +39,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--grpo-steps", type=int, default=10)
     p.add_argument("--eval-limit", type=int, help="first N tasks of each eval set")
     p.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--resume", action="store_true", help="skip stages already done in --out")
     return p.parse_args(argv)
+
+
+DONE = {  # a stage is done once this file exists in its directory
+    "eval-base": "results.jsonl",
+    "sft": "train_meta.json",
+    "eval-sft": "results.jsonl",
+    "grpo": "grpo_meta.json",
+    "eval-grpo": "results.jsonl",
+}
 
 
 def eval_sets() -> list[Path]:
@@ -82,29 +93,40 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parse_args(argv)
     out = args.out or CHECKPOINTS / f"small-{time.strftime('%Y%m%d-%H%M%S')}"
+    if out.exists() and any(out.iterdir()) and not args.resume:
+        raise SystemExit(f"output directory is not empty: {out} (use --resume)")
     out.mkdir(parents=True, exist_ok=True)
     sets = [str(d) for d in eval_sets()]
     limit = ["--limit", str(args.eval_limit)] if args.eval_limit else []
     think = ["--thinking" if args.thinking else "--no-thinking"]
     t0 = time.time()
 
-    def stage(name: str) -> None:
+    def stage(name: str) -> bool:
+        """Whether to run stage `name` (with --resume, a finished one is skipped; an
+        unfinished one starts over)."""
+        d = out / name
+        if args.resume and (d / DONE[name]).exists():
+            print(f"== {name}: done already", flush=True)
+            return False
+        if d.exists():
+            shutil.rmtree(d)
         print(f"== {name} ({time.time() - t0:.0f}s)", flush=True)
+        return True
 
-    stage("base eval")
-    report(["--tasks", *sets, *limit, *think, "--out", str(out / "eval-base")])
-    stage("sft")
-    sft(["--data", str(args.data), "--max-steps", str(args.sft_steps),
-         "--grad-accum", str(args.sft_grad_accum), *think, "--out", str(out / "sft")])  # fmt: skip
-    stage("sft eval")
-    report(["--tasks", *sets, *limit, *think, "--adapter", str(out / "sft"),
-            "--out", str(out / "eval-sft")])  # fmt: skip
-    stage("grpo")
-    grpo(["--adapter", str(out / "sft"), "--max-steps", str(args.grpo_steps),
-          "--out", str(out / "grpo")])  # fmt: skip
-    stage("grpo eval")
-    report(["--tasks", *sets, *limit, *think, "--adapter", str(out / "grpo"),
-            "--out", str(out / "eval-grpo")])  # fmt: skip
+    if stage("eval-base"):
+        report(["--tasks", *sets, *limit, *think, "--out", str(out / "eval-base")])
+    if stage("sft"):
+        steps = ["--max-steps", str(args.sft_steps), "--grad-accum", str(args.sft_grad_accum)]
+        sft(["--data", str(args.data), *steps, *think, "--out", str(out / "sft")])
+    if stage("eval-sft"):
+        report(["--tasks", *sets, *limit, *think, "--adapter", str(out / "sft"),
+                "--out", str(out / "eval-sft")])  # fmt: skip
+    if stage("grpo"):
+        grpo(["--adapter", str(out / "sft"), "--max-steps", str(args.grpo_steps),
+              "--out", str(out / "grpo")])  # fmt: skip
+    if stage("eval-grpo"):
+        report(["--tasks", *sets, *limit, *think, "--adapter", str(out / "grpo"),
+                "--out", str(out / "eval-grpo")])  # fmt: skip
     text = summary({"base": out / "eval-base", "sft": out / "eval-sft", "grpo": out / "eval-grpo"})
     (out / "summary.md").write_text(text + "\n", encoding="utf-8")
     print(text)

@@ -100,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
         per_device_train_batch_size=1,
         num_generations=args.num_generations,
         gradient_accumulation_steps=args.num_generations * args.grad_accum,
+        steps_per_generation=args.num_generations,  # generate one group at a time
         max_completion_length=args.max_completion,
         learning_rate=args.lr,
         max_steps=args.max_steps,
