@@ -52,3 +52,10 @@ dev = [
     "ruff>=0.17.6",
     "ty>=0.0.112",
 ]
+train = [
+    "bitsandbytes>=0.50.2",
+    "peft>=0.22.0",
+    "torch>=2.15.0",
+    "transformers>=5.24.1",
+    "trl>=1.19.0",
+]
