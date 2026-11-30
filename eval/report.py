@@ -11,6 +11,11 @@ answer. The report gives, per task set (in-distribution, held-out naming style .
 mean task score ("accuracy") and reward per family, and for tool episodes the task
 score by how many files were peeked. Peeks show text (thumbnails need a vision model).
 Results go to --out as results.jsonl and report.md.
+
+On several GPUs, start it with torchrun (one process per GPU, --out required): each
+process evaluates every N-th task of each set, and the first writes the merged report.
+
+    uv run torchrun --nproc-per-node 8 -m eval.report --tasks ... --out <dir>
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from filesense_rl.render.chat import tools_for
 from filesense_rl.render.prompt import episode_messages, one_shot_messages
 from filesense_rl.tasks.build import EPISODES
 from filesense_rl.tasks.store import load_task_set
+from train.dist import Dist, require_out, setup, teardown
 from train.model import Generator, load_model, load_tokenizer
 from train.sft import SMALL_MODEL
 
@@ -57,8 +63,12 @@ def bucket(peeks: int) -> str:
     return f">{PEEK_BUCKETS[-1][1]}"
 
 
-def evaluate(gen: Generator, task_dir: Path, limit: int | None, workers: int) -> list[dict]:
-    records = load_task_set(task_dir)[:limit]
+def evaluate(
+    gen: Generator, task_dir: Path, limit: int | None, workers: int, d: Dist | None = None
+) -> list[dict]:
+    """This process's share of a task set: every d.world-th task, from d.rank."""
+    d = d or Dist()
+    records = load_task_set(task_dir)[:limit][d.rank :: d.world]
     image = ensure_image()
     rows: list[dict] = []
     shot = [r for r in records if r.task.family not in EPISODES]
@@ -135,12 +145,21 @@ def report(rows: list[dict], title: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    d = setup()
+    try:
+        return _main(args, d)
+    finally:
+        teardown(d)
+
+
+def _main(args: argparse.Namespace, d: Dist) -> int:
+    require_out(args.out, d)
     label = args.adapter.name if args.adapter else args.model.split("/")[-1]
     out = args.out or EVAL_ROOT / f"{label}-{time.strftime('%Y%m%d-%H%M%S')}"
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"output directory is not empty: {out}")
     tok = load_tokenizer(args.model)
-    model = load_model(args.model, adapter=args.adapter)
+    model = load_model(args.model, adapter=args.adapter, device=str(d.device))
     model.eval()
     gen = Generator(
         model,
@@ -152,8 +171,16 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.time()
     rows: list[dict] = []
     for task_dir in args.tasks:
-        rows += evaluate(gen, task_dir, args.limit, args.workers)
-        print(f"{task_dir.name}: {len(rows)} tasks so far ({time.time() - t0:.0f}s)", flush=True)
+        rows += evaluate(gen, task_dir, args.limit, args.workers, d)
+        print(
+            f"[rank {d.rank}] {task_dir.name}: {len(rows)} tasks so far ({time.time() - t0:.0f}s)",
+            flush=True,
+        )
+    rows = [r for part in d.gather(rows) for r in part]
+    if not d.main:
+        return 0
+    order = {t.name: k for k, t in enumerate(args.tasks)}
+    rows.sort(key=lambda r: (order[r["set"]], r["task_id"]))
     out.mkdir(parents=True, exist_ok=True)
     with (out / "results.jsonl").open("w", encoding="utf-8") as fh:
         for r in rows:

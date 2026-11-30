@@ -1,8 +1,9 @@
 """The small end-to-end config (PLAN.md Phase 9): base eval, SFT, eval, GRPO, eval.
 
     uv run python -m train.small [--sft-steps 60] [--grpo-steps 10] [--eval-limit N]
+    uv run python -m train.small --gpus 8 --out <dir> ...   # each stage under torchrun
 
-On the 0.5B stand-in (Qwen2.5-0.5B-Instruct) and one small GPU. Eval sets are made
+On the 0.5B stand-in (Qwen2.5-0.5B-Instruct), on one small GPU or several. Eval sets are made
 with seeds of their own if they don't exist yet (`tasks gen`): in-distribution life and
 template trees, and life trees in the held-out naming style. Writes each stage's
 outputs and a summary.md comparing the three models to --out.
@@ -11,8 +12,12 @@ outputs and a summary.md comparing the three models to --out.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
+import shlex
 import shutil
+import subprocess
+import sys
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -40,6 +45,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--eval-limit", type=int, help="first N tasks of each eval set")
     p.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--resume", action="store_true", help="skip stages already done in --out")
+    p.add_argument(
+        "--gpus",
+        type=int,
+        default=0,
+        help="run each stage with torchrun on N GPUs (default: in this process)",
+    )
+    p.add_argument("--sft-extra", default="", help='more train.sft args, e.g. "--max-length 16384"')
+    p.add_argument("--grpo-extra", default="", help='more train.grpo args, e.g. "--tasks 2048"')
     return p.parse_args(argv)
 
 
@@ -85,12 +98,19 @@ def summary(stages: dict[str, Path]) -> str:
     return "\n".join(lines)
 
 
+def launch(module: str, argv: list[str], gpus: int) -> None:
+    """Run `module`'s main: in this process, or with torchrun on `gpus` GPUs."""
+    if not gpus:
+        if importlib.import_module(module).main(argv) != 0:
+            raise SystemExit(f"{module} failed")
+        return
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone",
+           f"--nproc-per-node={gpus}", "-m", module, *argv]  # fmt: skip
+    print("$ " + shlex.join(cmd), flush=True)
+    subprocess.run(cmd, check=True)
+
+
 def main(argv: list[str] | None = None) -> int:
-    from eval.report import main as report
-
-    from .grpo import main as grpo
-    from .sft import main as sft
-
     args = parse_args(argv)
     out = args.out or CHECKPOINTS / f"small-{time.strftime('%Y%m%d-%H%M%S')}"
     if out.exists() and any(out.iterdir()) and not args.resume:
@@ -113,20 +133,23 @@ def main(argv: list[str] | None = None) -> int:
         print(f"== {name} ({time.time() - t0:.0f}s)", flush=True)
         return True
 
+    def report(*a: str) -> None:
+        launch("eval.report", ["--tasks", *sets, *limit, *think, *a], args.gpus)
+
     if stage("eval-base"):
-        report(["--tasks", *sets, *limit, *think, "--out", str(out / "eval-base")])
+        report("--out", str(out / "eval-base"))
     if stage("sft"):
         steps = ["--max-steps", str(args.sft_steps), "--grad-accum", str(args.sft_grad_accum)]
-        sft(["--data", str(args.data), *steps, *think, "--out", str(out / "sft")])
+        launch("train.sft", ["--data", str(args.data), *steps, *think, "--out", str(out / "sft"),
+                             *shlex.split(args.sft_extra)], args.gpus)  # fmt: skip
     if stage("eval-sft"):
-        report(["--tasks", *sets, *limit, *think, "--adapter", str(out / "sft"),
-                "--out", str(out / "eval-sft")])  # fmt: skip
+        report("--adapter", str(out / "sft"), "--out", str(out / "eval-sft"))
     if stage("grpo"):
-        grpo(["--adapter", str(out / "sft"), "--max-steps", str(args.grpo_steps),
-              "--out", str(out / "grpo")])  # fmt: skip
+        launch("train.grpo", ["--adapter", str(out / "sft"), "--max-steps", str(args.grpo_steps),
+                              "--out", str(out / "grpo"), *shlex.split(args.grpo_extra)],
+               args.gpus)  # fmt: skip
     if stage("eval-grpo"):
-        report(["--tasks", *sets, *limit, *think, "--adapter", str(out / "grpo"),
-                "--out", str(out / "eval-grpo")])  # fmt: skip
+        report("--adapter", str(out / "grpo"), "--out", str(out / "eval-grpo"))
     text = summary({"base": out / "eval-base", "sft": out / "eval-sft", "grpo": out / "eval-grpo"})
     (out / "summary.md").write_text(text + "\n", encoding="utf-8")
     print(text)

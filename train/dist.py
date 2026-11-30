@@ -5,16 +5,24 @@
 torchrun sets RANK, LOCAL_RANK, and WORLD_SIZE; without them (a plain `python -m`) the
 scripts run as one process, as before. Uses torch.distributed directly, so no launcher
 dependency beyond torch.
+
+Run as a module, it checks that the processes can talk (an all-reduce and a gather):
+
+    uv run torchrun --nproc-per-node 8 -m train.dist [--cpu]
 """
 
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, TypeVar
 
 import torch
 import torch.distributed as dist
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -47,6 +55,14 @@ class Dist:
         t = torch.tensor([x], dtype=torch.int64, device=self.device)
         dist.all_reduce(t)
         return int(t.item())
+
+    def gather(self, obj: T) -> list[T]:
+        """`obj` from every process, in rank order (on every process)."""
+        if self.world == 1:
+            return [obj]
+        out: list[Any] = [None] * self.world
+        dist.all_gather_object(out, obj)
+        return out
 
     def barrier(self) -> None:
         if self.world > 1:
@@ -90,3 +106,25 @@ def require_out(out: Path | None, d: Dist) -> None:
     could differ between processes started a second apart."""
     if d.world > 1 and out is None:
         raise SystemExit("--out is required when running on several processes")
+
+
+def check(cpu: bool = False) -> int:
+    """Every process adds its rank; each must see the same total."""
+    d = setup(cpu=cpu)
+    try:
+        t = torch.tensor([float(d.rank)], device=d.device)
+        if d.world > 1:
+            dist.all_reduce(t)
+        want = d.world * (d.world - 1) / 2
+        names = d.gather(torch.cuda.get_device_name(d.device) if d.cuda else "cpu")
+        if t.item() != want:
+            raise SystemExit(f"rank {d.rank}: all-reduce gave {t.item()}, want {want}")
+        if d.main:
+            print(f"ok: {d.world} process(es) agree; devices: {', '.join(names)}")
+        return 0
+    finally:
+        teardown(d)
+
+
+if __name__ == "__main__":
+    raise SystemExit(check(cpu="--cpu" in sys.argv[1:]))

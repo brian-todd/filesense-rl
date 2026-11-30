@@ -99,3 +99,24 @@ def test_dist_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert dist.local_device() == "cuda:1"
     with pytest.raises(SystemExit, match="--out is required"):
         dist.require_out(None, d)
+
+
+def gather_worker(rank: int, world: int, port: int, out: str) -> None:
+    os.environ.update(
+        RANK=str(rank), LOCAL_RANK=str(rank), WORLD_SIZE=str(world),
+        MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port),
+    )  # fmt: skip
+    d = dist.setup(cpu=True)
+    try:
+        got = d.gather({"rank": rank, "rows": list(range(rank))})
+        if d.main:
+            torch.save(got, out)
+    finally:
+        dist.teardown(d)
+
+
+def test_gather_collects_every_process_in_rank_order(tmp_path: Path) -> None:
+    out = tmp_path / "gather.pt"
+    torch.multiprocessing.spawn(gather_worker, args=(3, free_port(), str(out)), nprocs=3)
+    assert torch.load(out) == [{"rank": r, "rows": list(range(r))} for r in range(3)]
+    assert dist.Dist(cuda=False).gather("x") == ["x"]
