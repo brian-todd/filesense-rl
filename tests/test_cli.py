@@ -32,9 +32,17 @@ def test_console_script_help() -> None:
     assert "filesense" in result.stdout
 
 
-def test_pending_command_reports_phase(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["eval"]) == 2
-    assert "phase 9" in capsys.readouterr().err
+def test_eval_forwards_to_the_harness(capsys: pytest.CaptureFixture[str]) -> None:
+    import importlib.util
+
+    if importlib.util.find_spec("torch") is None:  # CI: no train group
+        assert main(["eval", "--help"]) == 1
+        assert "uv sync --group train" in capsys.readouterr().err
+        return
+    with pytest.raises(SystemExit) as exc:
+        main(["eval", "--help"])  # the harness's own help
+    assert exc.value.code == 0
+    assert "eval.report" in capsys.readouterr().out
 
 
 def test_gen_writes_trees_and_reports(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

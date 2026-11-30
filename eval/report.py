@@ -1,0 +1,170 @@
+"""Eval: run a model (with an optional adapter) on saved task sets and report.
+
+Run from the repository root (needs `uv sync --group train`, a GPU, and Docker):
+
+    uv run python -m eval.report --tasks /data/projects/filesense-rl/tasks/<eval-set> ... \\
+        --adapter /data/projects/filesense-rl/checkpoints/<run>
+
+One-shot tasks (A-F) get one greedy reply, run once in the sandbox; tool episodes (G-M)
+run turn by turn through the environment, each reply parsed into a tool call or the
+answer. The report gives, per task set (in-distribution, held-out naming style ...), the
+mean task score ("accuracy") and reward per family, and for tool episodes the task
+score by how many files were peeked. Peeks show text (thumbnails need a vision model).
+Results go to --out as results.jsonl and report.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from collections import defaultdict
+from pathlib import Path
+
+from filesense_rl.content.resolve import Content
+from filesense_rl.env.agent import run_agent
+from filesense_rl.env.episode import run_many
+from filesense_rl.env.image import ensure_image
+from filesense_rl.render.chat import tools_for
+from filesense_rl.render.prompt import episode_messages, one_shot_messages
+from filesense_rl.tasks.build import EPISODES
+from filesense_rl.tasks.store import load_task_set
+from train.model import Generator, load_model, load_tokenizer
+from train.sft import SMALL_MODEL
+
+EVAL_ROOT = Path("/data/projects/filesense-rl/eval")
+PEEK_BUCKETS = ((0, 0), (1, 1), (2, 2), (3, 4), (5, 8))
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="eval.report", description=__doc__.split("\n\n")[0])
+    p.add_argument("--tasks", type=Path, nargs="+", required=True, help="task set dirs")
+    p.add_argument("--model", default=SMALL_MODEL)
+    p.add_argument("--adapter", type=Path)
+    p.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--limit", type=int, help="first N tasks of each set")
+    p.add_argument("--max-new-tokens", type=int, default=1024)
+    p.add_argument("--max-prompt-tokens", type=int, default=16384)
+    p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--out", type=Path, help="default: eval/<adapter or model>-<time>")
+    return p.parse_args(argv)
+
+
+def bucket(peeks: int) -> str:
+    for lo, hi in PEEK_BUCKETS:
+        if lo <= peeks <= hi:
+            return str(lo) if lo == hi else f"{lo}-{hi}"
+    return f">{PEEK_BUCKETS[-1][1]}"
+
+
+def evaluate(gen: Generator, task_dir: Path, limit: int | None, workers: int) -> list[dict]:
+    records = load_task_set(task_dir)[:limit]
+    image = ensure_image()
+    rows: list[dict] = []
+    shot = [r for r in records if r.task.family not in EPISODES]
+    replies = [gen.one_shot(one_shot_messages(r.task, r.spec)) for r in shot]
+    items = [(r.spec, r.key, reply) for r, reply in zip(shot, replies, strict=True)]
+    for r, e in zip(shot, run_many(items, workers=workers, image=image), strict=True):
+        rows.append(_row(task_dir, r, e.score, peeks=0, steps=0))
+    resolver = Content()
+    for r in records:
+        if r.task.family not in EPISODES:
+            continue
+        policy = gen.policy(episode_messages(r.task, r.spec), tools_for(r.task.family))
+        e = run_agent(r.spec, r.task, r.key, policy, resolver=resolver, image=image)
+        rows.append(_row(task_dir, r, e.score, peeks=e.peeks, steps=len(e.steps)))
+    return rows
+
+
+def _row(task_dir: Path, r, score, *, peeks: int, steps: int) -> dict:
+    return {
+        "set": task_dir.name,
+        "task_id": r.task.id,
+        "family": r.task.family,
+        "ambiguous": r.key.ambiguous,
+        "task_score": score.task_score,
+        "reward": score.reward,
+        "hard_fail": score.hard_fail,
+        "peeks": peeks,
+        "steps": steps,
+    }
+
+
+def _mean(xs: list[float]) -> float:
+    return sum(xs) / len(xs) if xs else float("nan")
+
+
+def _line(name: str, xs: list[dict]) -> str:
+    acc = _mean([x["task_score"] for x in xs])
+    reward = _mean([x["reward"] for x in xs])
+    fails = sum(bool(x["hard_fail"]) for x in xs)
+    return f"| {name} | {len(xs)} | {acc:.3f} | {reward:.3f} | {fails} |"
+
+
+def report(rows: list[dict], title: str) -> str:
+    lines = [f"# {title}", ""]
+    for name in sorted({r["set"] for r in rows}):
+        mine = [r for r in rows if r["set"] == name]
+        lines += [
+            f"## {name} ({len(mine)} tasks)",
+            "",
+            "| family | tasks | accuracy | reward | hard fails |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        by: dict[str, list[dict]] = defaultdict(list)
+        for r in mine:
+            by[r["family"]].append(r)
+        for fam in sorted(by):
+            xs = by[fam]
+            lines.append(_line(fam, xs))
+        lines.append(_line("all", mine))
+        tool = [r for r in mine if r["family"] in EPISODES]
+        if tool:
+            lines += ["", "Tool episodes by files peeked:", "", "| peeks | tasks | accuracy |",
+                      "| --- | ---: | ---: |"]  # fmt: skip
+            peeked: dict[str, list[float]] = defaultdict(list)
+            for r in tool:
+                peeked[bucket(r["peeks"])].append(r["task_score"])
+            order = [bucket(lo) for lo, _ in PEEK_BUCKETS] + [f">{PEEK_BUCKETS[-1][1]}"]
+            for b in order:
+                if b in peeked:
+                    lines.append(f"| {b} | {len(peeked[b])} | {_mean(peeked[b]):.3f} |")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    label = args.adapter.name if args.adapter else args.model.split("/")[-1]
+    out = args.out or EVAL_ROOT / f"{label}-{time.strftime('%Y%m%d-%H%M%S')}"
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"output directory is not empty: {out}")
+    tok = load_tokenizer(args.model)
+    model = load_model(args.model, adapter=args.adapter)
+    model.eval()
+    gen = Generator(
+        model,
+        tok,
+        thinking=args.thinking,
+        max_new_tokens=args.max_new_tokens,
+        max_prompt_tokens=args.max_prompt_tokens,
+    )
+    t0 = time.time()
+    rows: list[dict] = []
+    for task_dir in args.tasks:
+        rows += evaluate(gen, task_dir, args.limit, args.workers)
+        print(f"{task_dir.name}: {len(rows)} tasks so far ({time.time() - t0:.0f}s)", flush=True)
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / "results.jsonl").open("w", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, sort_keys=True) + "\n")
+    title = f"Eval: {args.model}" + (f" + {args.adapter.name}" if args.adapter else "")
+    text = report(rows, title)
+    (out / "report.md").write_text(text + "\n", encoding="utf-8")
+    print(text)
+    print(f"wrote {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

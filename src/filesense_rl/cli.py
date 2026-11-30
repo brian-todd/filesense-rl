@@ -10,9 +10,7 @@ from pathlib import Path
 from filesense_rl import __version__
 
 # Subcommands not built yet, mapped to the PLAN.md phase that delivers them.
-_PENDING: dict[str, tuple[str, int]] = {
-    "eval": ("Run the eval harness.", 9),
-}
+_PENDING: dict[str, tuple[str, int]] = {}
 _ORDER = ["gen", "materialize", "sandbox", "tasks", "content", "sft", "eval"]
 
 
@@ -256,6 +254,22 @@ def _cmd_sft_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_eval(args: argparse.Namespace) -> int:
+    # The harness lives in eval/ beside the package (it needs the optional train group).
+    root = Path(__file__).resolve().parents[2]
+    if not (root / "eval" / "report.py").exists():
+        print("filesense eval: run it from a source checkout (eval/report.py)", file=sys.stderr)
+        return 1
+    sys.path.insert(0, str(root))
+    try:
+        from eval.report import main as report_main
+    except ImportError as e:
+        print(f"filesense eval: {e}; install the train group: uv sync --group train",
+              file=sys.stderr)  # fmt: skip
+        return 1
+    return report_main(args.rest)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="filesense",
@@ -399,6 +413,11 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("action", choices=["build", "gc"])
             p.add_argument("-v", "--verbose", action="store_true", help="show docker output")
             p.set_defaults(func=_cmd_sandbox)
+        elif name == "eval":
+            help_text = "Run a model on eval task sets and report (eval/report.py; needs a GPU)."
+            p = sub.add_parser(name, help=help_text, description=help_text, add_help=False)
+            p.add_argument("rest", nargs=argparse.REMAINDER, help="eval/report.py arguments")
+            p.set_defaults(func=_cmd_eval)
         else:
             help_text = _PENDING[name][0]
             sub.add_parser(name, help=help_text, description=help_text)
@@ -407,6 +426,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["eval"]:  # every argument (--help too) belongs to eval/report.py
+        return _cmd_eval(argparse.Namespace(rest=argv[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
 
