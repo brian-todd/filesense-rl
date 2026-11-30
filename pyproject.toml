@@ -59,3 +59,10 @@ train = [
     "transformers>=5.24.1",
     "trl>=1.19.0",
 ]
+
+# train/ and eval/ need the optional train group; CI type-checks them without it.
+[[tool.ty.overrides]]
+include = ["train/**", "eval/**"]
+
+[tool.ty.overrides.rules]
+import-not-found = "ignore"

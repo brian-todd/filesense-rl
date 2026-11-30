@@ -1,0 +1,125 @@
+"""Training chat code (pure Python): messages per template, spans, and parsing replies."""
+
+import json
+from typing import Any
+
+import pytest
+
+from filesense_rl.env.agent import Answer, ToolCall
+from filesense_rl.render.chat import episode_example
+from filesense_rl.schema import StepResult
+from train.chat import (
+    THINK_CLOSE,
+    THINK_OPEN,
+    assistant_spans,
+    history,
+    model_messages,
+    parse_reply,
+    uses_reasoning_field,
+)
+
+PROMPT = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "TASK"}]
+
+
+def episode():
+    actions: list[Any] = [
+        ToolCall("peek", ["Downloads/scan 1.pdf"], "The name doesn't say; I'll peek."),
+        Answer("invoice 1\n", "Its content reads like an invoice."),
+    ]
+    steps = [
+        StepResult(
+            index=0,
+            tool="peek",
+            argv=["Downloads/scan 1.pdf"],
+            stdout="INVOICE\n",
+            stderr="",
+            exit_code=0,
+            peeked=True,
+        )
+    ]
+    ex = episode_example(
+        task_id="G.x", family="G", prompt=PROMPT, actions=actions, steps=steps, score=1.0
+    )
+    return ex, actions, steps
+
+
+def test_reasoning_goes_where_the_template_puts_it() -> None:
+    ex, _a, _s = episode()
+    gemma, _ = model_messages(ex, thinking=True, field=True)
+    assert gemma[2]["reasoning"] == "The name doesn't say; I'll peek."
+    assert gemma[2]["content"] == ""
+    qwen, tools = model_messages(ex, thinking=True, field=False)
+    assert "reasoning" not in qwen[2]
+    assert qwen[2]["content"] == f"{THINK_OPEN}The name doesn't say; I'll peek.{THINK_CLOSE}"
+    assert qwen[2]["tool_calls"][0]["function"] == {
+        "name": "peek",
+        "arguments": {"args": ["Downloads/scan 1.pdf"]},
+    }
+    assert qwen[3] == {"role": "tool", "content": "INVOICE\n"}
+    assert qwen[4]["content"].endswith("invoice 1\n")
+    assert tools is not None
+    assert [t["function"]["name"] for t in tools][-1] == "peek"
+    plain, _ = model_messages(ex, thinking=False, field=False)
+    assert all("reasoning" not in m and "<think>" not in m["content"] for m in plain)
+    assert uses_reasoning_field("{{ message.get('reasoning') }}")
+    assert not uses_reasoning_field("{{ message.content }}")
+
+
+def test_history_matches_training_messages() -> None:
+    """At eval, an episode so far is rendered exactly as SFT examples were."""
+    ex, actions, steps = episode()
+    for field in (True, False):
+        trained, _ = model_messages(ex, thinking=True, field=field)
+        assert history(PROMPT, actions[:1], steps, thinking=True, field=field) == trained[:4]
+
+
+def render(msgs: list[dict[str, Any]], tools, gen: bool) -> str:
+    """A toy template: <role>content</role>, and an open <assistant> to generate."""
+    del tools
+    out = "".join(f"<{m['role']}>{m['content']}</{m['role']}>" for m in msgs)
+    return out + ("<assistant>" if gen else "")
+
+
+def test_assistant_spans() -> None:
+    msgs = [*PROMPT, {"role": "assistant", "content": "A1"}, {"role": "tool", "content": "R"},
+            {"role": "assistant", "content": "A2"}]  # fmt: skip
+    full, spans = assistant_spans(render, msgs, None)
+    assert [full[a:b] for a, b in spans] == ["A1</assistant>", "A2</assistant>"]
+
+    def broken(m, t, gen):
+        return render(m, t, gen) + ("X" if not gen else "")
+
+    with pytest.raises(ValueError, match="don't nest"):
+        assistant_spans(broken, msgs, None)
+
+
+def test_parse_qwen_tool_call() -> None:
+    call = {"name": "mv", "arguments": {"args": ["-t", "Trips", "--", "a b.jpg"]}}
+    text = (
+        f"{THINK_OPEN}Gather.{THINK_CLOSE}<tool_call>\n{json.dumps(call)}\n</tool_call><|im_end|>"
+    )
+    assert parse_reply(text) == ToolCall("mv", ["-t", "Trips", "--", "a b.jpg"], "Gather.")
+    stringly = {"name": "ls", "arguments": json.dumps({"args": ["Documents"]})}
+    assert parse_reply(f"<tool_call>{json.dumps(stringly)}</tool_call>") == ToolCall(
+        "ls", ["Documents"], None
+    )
+
+
+def test_parse_gemma_tool_call() -> None:
+    text = (
+        "<|channel>thought\nPeek it.\n<channel|>"
+        '<|tool_call>call:peek{args:[<|"|>Downloads/a.pdf<|"|>]}<tool_call|>'
+    )
+    assert parse_reply(text) == ToolCall("peek", ["Downloads/a.pdf"], "Peek it.")
+
+
+def test_parse_answers() -> None:
+    a = parse_reply(
+        f"{THINK_OPEN}Its content reads like an invoice.{THINK_CLOSE}invoice 1<|im_end|>\n"
+    )
+    assert a == Answer("invoice 1\n", "Its content reads like an invoice.")
+    assert parse_reply("done<turn|>") == Answer("done\n", None)
+    assert parse_reply("<tool_call>{not json}</tool_call>") == Answer(
+        "<tool_call>{not json}</tool_call>\n", None
+    )
+    assert parse_reply("") == Answer("", None)
