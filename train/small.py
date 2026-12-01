@@ -58,6 +58,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--sft-extra", default="", help='more train.sft args, e.g. "--max-length 16384"')
     p.add_argument("--grpo-extra", default="", help='more train.grpo args, e.g. "--tasks 2048"')
+    p.add_argument(
+        "--eval-extra",
+        default="",
+        help='more eval.report args, e.g. "--families A,G --max-new-tokens 256"',
+    )
     return p.parse_args(argv)
 
 
@@ -142,7 +147,8 @@ def main(argv: list[str] | None = None) -> int:
         return True
 
     def report(*a: str) -> None:
-        launch("eval.report", ["--tasks", *sets, *limit, *think, *model, *a], args.gpus)
+        launch("eval.report", ["--tasks", *sets, *limit, *think, *model, *a,
+                               *shlex.split(args.eval_extra)], args.gpus)  # fmt: skip
 
     if stage("eval-base"):
         report("--out", str(out / "eval-base"))
