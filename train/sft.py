@@ -59,6 +59,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--lora-r", type=int, default=16)
     p.add_argument("--grad-accum", type=int, default=8)
     p.add_argument("--four-bit", action="store_true", help="QLoRA (4-bit base weights)")
+    p.add_argument(
+        "--gradient-checkpointing",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="recompute activations in backward (default): less memory, typically ~30%% slower",
+    )
     p.add_argument("--families", help="comma-separated letters (default: all)")
     p.add_argument("--limit", type=int, help="use only the first N examples")
     p.add_argument("--seed", type=int, default=0)
@@ -214,7 +220,7 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
         args.model,
         lora_r=args.lora_r,
         four_bit=args.four_bit,
-        gradient_checkpointing=True,
+        gradient_checkpointing=args.gradient_checkpointing,
         device=str(d.device),
     )
     model.train()
@@ -251,6 +257,8 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
             "lr": args.lr,
             "lora_r": args.lora_r,
             "four_bit": args.four_bit,
+            "gradient_checkpointing": args.gradient_checkpointing,
+            "peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 1) if d.cuda else None,
             "max_length": args.max_length,
             "first_loss": losses[0],
             "final_loss": sum(losses[-args.log_every :]) / len(losses[-args.log_every :]),

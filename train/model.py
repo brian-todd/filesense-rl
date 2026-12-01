@@ -84,7 +84,9 @@ def load_model(
         if four_bit:
             from peft import prepare_model_for_kbit_training
 
-            model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+            model = prepare_model_for_kbit_training(
+                model, use_gradient_checkpointing=gradient_checkpointing
+            )
         cfg = LoraConfig(
             r=lora_r,
             lora_alpha=2 * lora_r,
