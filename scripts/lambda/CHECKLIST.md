@@ -54,8 +54,8 @@ cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it bash scripts/lambda/setup.sh
 ```
 
 Run it as `ubuntu`, never with `sudo`. It stops at the first failed check (driver, torch
-on the GPUs, NCCL, Docker). If it ends with "NEXT: ... docker group", quit tmux
-(`tmux kill-server`), log out, and log in again before anything else.
+on the GPUs, NCCL, Docker). If it ends with "NEXT: ... docker group",
+log out and log in again before anything else.
 
 ## 4. Copy the data (dev machine; about 200 MB)
 
@@ -66,21 +66,24 @@ cd /data/projects/filesense-rl && rsync -aP --relative \
 
 The eval sets aren't copied: `train.small` makes them (deterministic, a few seconds).
 
-## 5. Smoke test, on every GPU
+## 5. Smoke test, on every GPU (dev machine)
+
+Runs start detached with `nohup`, so they survive a dropped connection or a sleeping
+laptop; a local terminal (herdr, tmux) only keeps the *local* SSH client alive. Watch the
+output with `tail -f` (Ctrl-c stops watching, not the run).
 
 ```sh
-ssh lambda
-tmux new -s fs
-cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it bash scripts/lambda/smoke.sh <GPUs>   # ends with SMOKE OK
+ssh lambda 'cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it nohup bash scripts/lambda/smoke.sh <GPUs> > ~/smoke.out 2>&1 < /dev/null &'
+ssh lambda 'tail -f ~/smoke.out'                                              # ends with SMOKE OK
 ```
 
 Its SFT `tok/s`, GRPO `step_time`, and eval `tasks so far` times size the run.
 
-## 6. The run, in tmux
+## 6. The run (dev machine)
 
 ```sh
-cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it SFT_STEPS=<n> GRPO_STEPS=<n> EVAL_LIMIT=<n> \
-  bash scripts/lambda/run.sh                                                  # ends with RUN OK
+ssh lambda 'cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it SFT_STEPS=<n> GRPO_STEPS=<n> EVAL_LIMIT=<n> nohup bash scripts/lambda/run.sh > ~/run.out 2>&1 < /dev/null &'
+ssh lambda 'tail -f ~/run.out'                                                # ends with RUN OK
 ```
 
 Settings (environment): `MODEL`, `GPUS` (all), `SFT_BATCH` (32, or the nearest multiple
@@ -107,8 +110,11 @@ On the dev machine:
 | What | Command |
 | --- | --- |
 | Log in | `ssh lambda` |
-| Follow the run's log | `ssh lambda 'tail -f /data/projects/filesense-rl/checkpoints/run-*.log'` |
-| Progress at a glance | `ssh lambda "grep -aE '^== \|^step \|step_time\|tasks so far' /data/projects/filesense-rl/checkpoints/run-*.log \| tail -5"` |
+| Follow the output | `ssh lambda 'tail -f ~/run.out'` (or `~/smoke.out`) |
+| Progress at a glance | `ssh lambda "grep -aE '^== \|^step \|step_time\|tasks so far' ~/run.out \| tail -5"` |
+| Still running? | `ssh lambda 'pgrep -af train.small'` (nothing printed: it has ended) |
+| Stop the run | `ssh lambda 'pkill -f train.small; pkill -f torch.distributed.run'`, then clear sandboxes (below) |
+| Resume it (finished stages kept) | step 6's command with `run.sh /data/projects/filesense-rl/checkpoints/run-<time>` and the new settings |
 | GPU use | `ssh lambda nvidia-smi` |
 | Disk | `ssh lambda df -h /data/projects/filesense-rl/` |
 | Results so far (any time) | step 7's `rsync` |
@@ -118,9 +124,6 @@ On the instance:
 
 | What | Command |
 | --- | --- |
-| Back into the run | `tmux attach -t fs` (detach: Ctrl-b d; list: `tmux ls`) |
-| Stop the run | in tmux, Ctrl-c (or `pkill -f train.small`) |
-| Resume it (finished stages kept) | `MODEL=... GRPO_STEPS=<n> bash scripts/lambda/run.sh /data/projects/filesense-rl/checkpoints/run-<time>` |
 | Leftover sandboxes after a crash | `cd ~/filesense-rl && uv run filesense sandbox gc` |
 | Docker usable? | `docker info >/dev/null && echo ok`; `id -nG` lists `docker` |
 | GPUs talking? | `uv run torchrun --standalone --nproc-per-node <N> -m train.dist` |
@@ -133,9 +136,9 @@ On the instance:
   (`sudo apt-get update && sudo apt-get -y dist-upgrade`, then restart from the
   console; about 10-15 minutes, not tried yet).
 - **The GPUs can't talk** (`train.dist` hangs or fails): rerun it with `NCCL_DEBUG=INFO`.
-- **Docker permission denied:** quit tmux (`tmux kill-server`: a tmux started earlier
-  keeps the old groups), log out, and log in again; `id -nG` should list `docker`. If it
-  doesn't, `sudo usermod -aG docker ubuntu` and log in again.
+- **Docker permission denied:** log out and in again after setup (a remote tmux session
+  started before setup keeps the old groups: `tmux kill-server` first); `id -nG` should
+  list `docker`. If it doesn't, `sudo usermod -aG docker ubuntu` and log in again.
 - **"no such identity" or "Permission denied (publickey)":** `IdentityFile` must name the
   key chosen at launch (`~/.ssh/lambda_cloud`), and that key loaded (`ssh-add`).
 - **Out of GPU memory on long examples:** rerun with `SFT_MAX_LENGTH=12288` (98.5% of

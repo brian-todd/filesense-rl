@@ -104,7 +104,6 @@ from train.model import HF_CACHE
 print(snapshot_download(sys.argv[1], cache_dir=HF_CACHE))" "$MODEL"
 fi
 
-command -v tmux >/dev/null || echo "note: tmux is missing ($SUDO apt-get install -y tmux)"
 
 step "data copied from the dev machine (CHECKLIST.md step 4)"
 missing=0
