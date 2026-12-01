@@ -106,7 +106,16 @@ _ENDS = ("<|im_end|>", "<turn|>", "<|endoftext|>", "<eos>")
 
 
 def strip_thought(text: str) -> tuple[str, str | None]:
-    """(the text without its thinking block, the thought or None)."""
+    """(the text without its thinking block, the thought or None). A reply may start
+    inside the block when the prompt opened it (Gemma's thinking mode does after a tool
+    result), so a closing tag with no opening one ends a thought that began the text."""
+    close = text.find("<channel|>")
+    if close >= 0 and "<|channel>" not in text[:close]:
+        return text[close + len("<channel|>") :], text[:close].strip()
+    start = text.find("<|channel>")
+    if start >= 0 and "<channel|>" not in text[start:]:  # cut off while thinking: no answer
+        thought = text[start + len("<|channel>") :].removeprefix("thought")
+        return text[:start], thought.strip()
     m = _THINK.search(text) or _CHANNEL.search(text)
     if m is None:
         return text, None

@@ -123,3 +123,18 @@ def test_parse_answers() -> None:
         "<tool_call>{not json}</tool_call>\n", None
     )
     assert parse_reply("") == Answer("", None)
+
+
+def test_parse_reply_that_starts_inside_an_open_thought() -> None:
+    """Gemma's thinking mode opens the thought channel in the prompt after a tool result,
+    so the reply begins mid-thought."""
+    text = 'Peek it.\n<channel|><|tool_call>call:peek{args:[<|"|>Downloads/a.pdf<|"|>]}<tool_call|>'
+    assert parse_reply(text) == ToolCall("peek", ["Downloads/a.pdf"], "Peek it.")
+    assert parse_reply("It's an invoice.\n<channel|>invoice 1<turn|>") == Answer(
+        "invoice 1\n", "It's an invoice."
+    )
+
+
+def test_parse_reply_cut_off_while_thinking_has_no_answer() -> None:
+    text = "<|channel>thought\n1. Analyze the request: the user wants"
+    assert parse_reply(text) == Answer("", "1. Analyze the request: the user wants")

@@ -86,17 +86,37 @@ def load_model(
             r=lora_r,
             lora_alpha=2 * lora_r,
             lora_dropout=0.0,
-            target_modules="all-linear",
+            target_modules=lora_targets(model),
             task_type="CAUSAL_LM",
         )
         model = get_peft_model(model, cfg)
     return model
 
 
-def renderer(tok: PreTrainedTokenizerBase):
+# A multimodal model's language-model projections (Gemma 4: model.language_model.*);
+# its vision and audio encoders stay frozen without adapters.
+LM_PROJECTIONS = r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"
+
+
+def lora_targets(model: Any) -> str:
+    """Where LoRA goes: every linear layer of a text-only model, or only the language
+    model's projections in a multimodal one."""
+    multimodal = any(".language_model" in f".{n}" for n, _ in model.named_modules())
+    return LM_PROJECTIONS if multimodal else "all-linear"
+
+
+def renderer(tok: PreTrainedTokenizerBase, *, thinking: bool = False):
+    """Render messages with the tokenizer's chat template. `thinking` turns on a
+    template's thinking mode (Gemma 4's `enable_thinking`; templates without one ignore
+    it), so rationales sit where the model's own thinking goes."""
+
     def render(msgs: list[dict[str, Any]], tools: list[dict[str, Any]] | None, gen: bool) -> str:
         out = tok.apply_chat_template(
-            cast(Any, msgs), tools=cast(Any, tools), tokenize=False, add_generation_prompt=gen
+            cast(Any, msgs),
+            tools=cast(Any, tools),
+            tokenize=False,
+            add_generation_prompt=gen,
+            enable_thinking=thinking,
         )
         assert isinstance(out, str)
         return out
@@ -118,7 +138,7 @@ def tokenize(example: SFTExample, tok: PreTrainedTokenizerBase, *, thinking: boo
     """The example's tokens, labeled only inside assistant turns."""
     field = uses_reasoning_field(chat_template(tok))
     msgs, tools = model_messages(example, thinking=thinking, field=field)
-    text, spans = assistant_spans(renderer(tok), msgs, tools)
+    text, spans = assistant_spans(renderer(tok, thinking=thinking), msgs, tools)
     enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
     ids: list[int] = enc["input_ids"]
     labels = [IGNORE] * len(ids)
@@ -136,8 +156,20 @@ def causal_lm(model: Any) -> Any:
 LOSS_CHUNK = 512  # labeled positions whose logits exist at once
 
 
-def _chunk_ce(hidden: torch.Tensor, targets: torch.Tensor, head: torch.nn.Module) -> torch.Tensor:
-    return torch.nn.functional.cross_entropy(head(hidden).float(), targets, reduction="sum")
+def softcap(model: Any) -> float | None:
+    """The final-logit soft-cap (Gemma's 30 * tanh(logits / 30)), or None."""
+    cfg = causal_lm(model).config
+    text = cfg.get_text_config() if hasattr(cfg, "get_text_config") else cfg
+    return getattr(text, "final_logit_softcapping", None)
+
+
+def _chunk_ce(
+    hidden: torch.Tensor, targets: torch.Tensor, head: torch.nn.Module, cap: float | None
+) -> torch.Tensor:
+    logits = head(hidden).float()
+    if cap:
+        logits = torch.tanh(logits / cap) * cap
+    return torch.nn.functional.cross_entropy(logits, targets, reduction="sum")
 
 
 def assistant_loss(model: Any, input_ids: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
@@ -151,8 +183,9 @@ def assistant_loss(model: Any, input_ids: torch.Tensor, labels: torch.Tensor) ->
     targets = labels[:, 1:]
     keep = targets != IGNORE
     h, y = hidden[:, :-1][keep], targets[keep]  # (N, H), (N,): N = labeled tokens
+    cap = softcap(model)
     total = sum(
-        checkpoint(_chunk_ce, h[i : i + LOSS_CHUNK], y[i : i + LOSS_CHUNK], lm.lm_head,
+        checkpoint(_chunk_ce, h[i : i + LOSS_CHUNK], y[i : i + LOSS_CHUNK], lm.lm_head, cap,
                    use_reentrant=False)
         for i in range(0, len(y), LOSS_CHUNK)
     )  # fmt: skip
@@ -178,7 +211,7 @@ class Generator:
 
     @torch.no_grad()
     def reply(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> str:
-        text = renderer(self.tok)(messages, tools, True)
+        text = renderer(self.tok, thinking=self.thinking)(messages, tools, True)
         ids = self.tok(text, add_special_tokens=False, return_tensors="pt").input_ids
         if ids.shape[1] > self.max_prompt_tokens:
             return ""  # too long for this config: an empty reply (scored as such)
