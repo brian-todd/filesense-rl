@@ -6,7 +6,8 @@ Run from the repository root (needs `uv sync --group train` and a GPU):
     uv run torchrun --nproc-per-node 8 -m train.sft --out <dir> ...   # one process per GPU
 
 Examples with image peeks are left out for text-only models, and examples longer than
---max-length tokens are skipped (both counted in train_meta.json). Batches are one
+--max-length tokens are skipped (both counted in train_meta.json). Tokens are cached in
+the data root (train/tokcache.py), so only the first run on a dataset tokenizes. Batches are one
 example per process (prompts are long); --grad-accum sums gradients over several, so a
 step covers grad-accum x processes examples. The adapter and train_meta.json are
 written to --out (in the data root by default; required with several processes).
@@ -21,6 +22,7 @@ import math
 import random
 import time
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +31,8 @@ import torch
 from filesense_rl.render.sft import load
 
 from .dist import Dist, require_out, setup, teardown
-from .model import Tokenized, assistant_loss, load_model, load_tokenizer, tokenize
+from .model import Tokenized, assistant_loss, load_model
+from .tokcache import tokenized
 
 DEFAULT_DATA = Path("/data/projects/filesense-rl/sft/seed0-life9100-template1800")
 CHECKPOINTS = Path("/data/projects/filesense-rl/checkpoints")
@@ -74,7 +77,7 @@ class _Loss(torch.nn.Module):
 
 def train_loop(
     model: Any,
-    data: list[Tokenized],
+    data: Sequence[Tokenized],
     d: Dist,
     *,
     steps: int,
@@ -182,18 +185,14 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
     skipped["images"] = len(examples) - len(text_only)
     examples = text_only[: args.limit] if args.limit else text_only
 
-    tok = load_tokenizer(args.model)
     t0 = time.time()
-    data: list[Tokenized] = []
-    families: Counter[str] = Counter()
-    for e in examples:  # every process tokenizes all of them, so all hold the same list
-        t = tokenize(e, tok, thinking=args.thinking)
-        if len(t.input_ids) > args.max_length:
-            skipped["too long"] += 1
-            continue
-        data.append(t)
-        families[e.family] += 1
-    say(f"tokenized {len(data)} examples in {time.time() - t0:.0f}s; skipped {dict(skipped)}")
+    store, cached = tokenized(examples, args.model, thinking=args.thinking, d=d)
+    keep = [i for i in range(len(store)) if store.length(i) <= args.max_length]
+    skipped["too long"] = len(store) - len(keep)
+    data = store.subset(keep)
+    families = Counter(examples[i].family for i in keep)
+    how = "loaded from the cache" if cached else "tokenized"
+    say(f"{how}: {len(data)} examples in {time.time() - t0:.0f}s; skipped {dict(skipped)}")
     if not data:
         raise SystemExit("no examples to train on")
 
