@@ -29,7 +29,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from filesense_rl.content.resolve import Content
-from filesense_rl.env.agent import run_agent
+from filesense_rl.env.agent import AgentEpisode, Answer, Recorder, ToolCall, run_agent
 from filesense_rl.env.episode import run_many
 from filesense_rl.env.image import ensure_image
 from filesense_rl.env.tools import IMAGE_FLAG
@@ -60,8 +60,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--families", help="comma-separated letters (default: all)")
     p.add_argument(
         "--transcripts",
-        action="store_true",
-        help="keep each reply (one-shot) or tool calls and answer (episodes)",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="keep each reply (one-shot), or each tool call with its reasoning and the "
+        "answer (episodes)",
     )
     p.add_argument("--max-new-tokens", type=int, default=1024)
     p.add_argument("--max-prompt-tokens", type=int, default=16384)
@@ -108,18 +110,13 @@ def evaluate(
         if r.task.family not in EPISODES:
             shot.append((r, gen.one_shot(one_shot_messages(r.task, r.spec))))
             continue
-        policy = gen.policy(episode_messages(r.task, r.spec), tools_for(r.task.family))
+        policy = Recorder(gen.policy(episode_messages(r.task, r.spec), tools_for(r.task.family)))
         e = run_agent(r.spec, r.task, r.key, policy, env=env, resolver=resolver,
                       thumbs=thumbs, image=image)  # fmt: skip
         row = _row(task_dir, r, e.score, peeks=e.peeks, steps=len(e.steps))
         row["image_peeks"] = sum(st.peeked and st.argv[:1] == [IMAGE_FLAG] for st in e.steps)
         if transcripts:
-            row["transcript"] = {
-                "steps": [{"tool": st.tool, "argv": st.argv, "exit": st.exit_code,
-                           "stdout": st.stdout[:TRANSCRIPT_CHARS], "image": st.image}
-                          for st in e.steps],
-                "answer": e.answer,
-            }  # fmt: skip
+            row["transcript"] = _transcript(e, policy.actions)
         rows.append(row)
     items = [(r.spec, r.key, reply) for r, reply in shot]
     for (r, reply), e in zip(shot, run_many(items, workers=workers, image=image), strict=True):
@@ -128,6 +125,22 @@ def evaluate(
             row["transcript"] = {"reply": reply}
         rows.append(row)
     return rows
+
+
+def _transcript(e: AgentEpisode, actions: list[ToolCall | Answer]) -> dict:
+    """An episode's tool calls (each with its reasoning and the start of its result),
+    and its last turn: the answer, or a tool call past the step limit."""
+    calls = [a for a in actions if isinstance(a, ToolCall)]
+    last = actions[-1] if len(actions) > len(e.steps) else None
+    return {
+        "steps": [{"why": a.why, "tool": st.tool, "argv": st.argv, "exit": st.exit_code,
+                   "stdout": st.stdout[:TRANSCRIPT_CHARS], "stderr": st.stderr[:200],
+                   "image": st.image}
+                  for a, st in zip(calls, e.steps, strict=False)],
+        "answer": e.answer,
+        "last_why": last.why if last is not None else None,
+        "last_was_call": isinstance(last, ToolCall),
+    }  # fmt: skip
 
 
 def _row(task_dir: Path, r, score, *, peeks: int, steps: int) -> dict:
