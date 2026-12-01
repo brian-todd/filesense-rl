@@ -69,6 +69,23 @@ class Dist:
             dist.barrier()
 
 
+class Queue:
+    """Hands out 0, 1, 2, ... across processes, each number to exactly one of them: a
+    process takes the next item when it is free, so a slow item doesn't hold up a share
+    of fixed size. Uses the process group's store (an atomic counter)."""
+
+    def __init__(self, d: Dist, name: str) -> None:
+        self.d, self.key, self.next = d, f"queue/{name}", 0
+
+    def take(self) -> int:
+        if self.d.world == 1:
+            self.next += 1
+            return self.next - 1
+        from torch.distributed.distributed_c10d import _get_default_store
+
+        return int(_get_default_store().add(self.key, 1)) - 1
+
+
 def from_env(*, cpu: bool = False) -> Dist:
     """This process's place, as torchrun set it (one process if not under torchrun),
     on its GPU, or on the CPU if there is none or `cpu`."""

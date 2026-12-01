@@ -120,3 +120,34 @@ def test_gather_collects_every_process_in_rank_order(tmp_path: Path) -> None:
     torch.multiprocessing.spawn(gather_worker, args=(3, free_port(), str(out)), nprocs=3)
     assert torch.load(out) == [{"rank": r, "rows": list(range(r))} for r in range(3)]
     assert dist.Dist(cuda=False).gather("x") == ["x"]
+
+
+def queue_worker(rank: int, world: int, port: int, out: str) -> None:
+    os.environ.update(
+        RANK=str(rank), LOCAL_RANK=str(rank), WORLD_SIZE=str(world),
+        MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port),
+    )  # fmt: skip
+    d = dist.setup(cpu=True)
+    try:
+        taken = {}
+        for name in ("a", "b"):  # separate queues don't share numbers
+            q = dist.Queue(d, name)
+            taken[name] = []
+            while (i := q.take()) < 30:
+                taken[name].append(i)
+        got = d.gather(taken)
+        if d.main:
+            torch.save(got, out)
+    finally:
+        dist.teardown(d)
+
+
+def test_queue_hands_out_each_item_once(tmp_path: Path) -> None:
+    out = tmp_path / "queue.pt"
+    torch.multiprocessing.spawn(queue_worker, args=(3, free_port(), str(out)), nprocs=3)
+    parts = torch.load(out)
+    for name in ("a", "b"):
+        every = [i for p in parts for i in p[name]]
+        assert sorted(every) == list(range(30))  # all of them, none twice
+    q = dist.Queue(dist.Dist(cuda=False), "local")
+    assert [q.take() for _ in range(3)] == [0, 1, 2]

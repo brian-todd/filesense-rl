@@ -12,8 +12,8 @@ mean task score ("accuracy") and reward per family, and for tool episodes the ta
 score by how many files were peeked. Peeks show text (thumbnails need a vision model).
 Results go to --out as results.jsonl and report.md.
 
-On several GPUs, start it with torchrun (one process per GPU, --out required): each
-process evaluates every N-th task of each set, and the first writes the merged report.
+On several GPUs, start it with torchrun (one process per GPU, --out required): the
+processes take tasks from a shared queue, and the first writes the merged report.
 
     uv run torchrun --nproc-per-node 8 -m eval.report --tasks ... --out <dir>
 """
@@ -32,14 +32,15 @@ from filesense_rl.env.episode import run_many
 from filesense_rl.env.image import ensure_image
 from filesense_rl.render.chat import tools_for
 from filesense_rl.render.prompt import episode_messages, one_shot_messages
-from filesense_rl.tasks.build import EPISODES
+from filesense_rl.tasks.build import EPISODES, TaskRecord
 from filesense_rl.tasks.store import load_task_set
-from train.dist import Dist, require_out, setup, teardown
+from train.dist import Dist, Queue, require_out, setup, teardown
 from train.model import Generator, load_model, load_tokenizer
 from train.sft import SMALL_MODEL
 
 EVAL_ROOT = Path("/data/projects/filesense-rl/eval")
 PEEK_BUCKETS = ((0, 0), (1, 1), (2, 2), (3, 4), (5, 8))
+TRANSCRIPT_CHARS = 2000  # of each tool result kept in a transcript
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -49,6 +50,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--adapter", type=Path)
     p.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--limit", type=int, help="first N tasks of each set")
+    p.add_argument("--families", help="comma-separated letters (default: all)")
+    p.add_argument(
+        "--transcripts",
+        action="store_true",
+        help="keep each reply (one-shot) or tool calls and answer (episodes)",
+    )
     p.add_argument("--max-new-tokens", type=int, default=1024)
     p.add_argument("--max-prompt-tokens", type=int, default=16384)
     p.add_argument("--workers", type=int, default=8)
@@ -64,25 +71,49 @@ def bucket(peeks: int) -> str:
 
 
 def evaluate(
-    gen: Generator, task_dir: Path, limit: int | None, workers: int, d: Dist | None = None
+    gen: Generator,
+    task_dir: Path,
+    limit: int | None,
+    workers: int,
+    d: Dist | None = None,
+    *,
+    families: set[str] | None = None,
+    transcripts: bool = False,
 ) -> list[dict]:
-    """This process's share of a task set: every d.world-th task, from d.rank."""
+    """This process's part of a task set. Processes take tasks from a shared queue as
+    they free up, tool episodes (the long ones) first."""
     d = d or Dist()
-    records = load_task_set(task_dir)[:limit][d.rank :: d.world]
+    records = load_task_set(task_dir)
+    if families:
+        records = [r for r in records if r.task.family in families]
+    records = records[:limit]
+    order = sorted(range(len(records)), key=lambda i: records[i].task.family not in EPISODES)
+    queue = Queue(d, f"eval/{task_dir}")
     image = ensure_image()
-    rows: list[dict] = []
-    shot = [r for r in records if r.task.family not in EPISODES]
-    replies = [gen.one_shot(one_shot_messages(r.task, r.spec)) for r in shot]
-    items = [(r.spec, r.key, reply) for r, reply in zip(shot, replies, strict=True)]
-    for r, e in zip(shot, run_many(items, workers=workers, image=image), strict=True):
-        rows.append(_row(task_dir, r, e.score, peeks=0, steps=0))
     resolver = Content()
-    for r in records:
+    rows: list[dict] = []
+    shot: list[tuple[TaskRecord, str]] = []  # one-shot replies, run together at the end
+    while (k := queue.take()) < len(order):
+        r = records[order[k]]
         if r.task.family not in EPISODES:
+            shot.append((r, gen.one_shot(one_shot_messages(r.task, r.spec))))
             continue
         policy = gen.policy(episode_messages(r.task, r.spec), tools_for(r.task.family))
         e = run_agent(r.spec, r.task, r.key, policy, resolver=resolver, image=image)
-        rows.append(_row(task_dir, r, e.score, peeks=e.peeks, steps=len(e.steps)))
+        row = _row(task_dir, r, e.score, peeks=e.peeks, steps=len(e.steps))
+        if transcripts:
+            row["transcript"] = {
+                "steps": [{"tool": st.tool, "argv": st.argv, "exit": st.exit_code,
+                           "stdout": st.stdout[:TRANSCRIPT_CHARS]} for st in e.steps],
+                "answer": e.answer,
+            }  # fmt: skip
+        rows.append(row)
+    items = [(r.spec, r.key, reply) for r, reply in shot]
+    for (r, reply), e in zip(shot, run_many(items, workers=workers, image=image), strict=True):
+        row = _row(task_dir, r, e.score, peeks=0, steps=0)
+        if transcripts:
+            row["transcript"] = {"reply": reply}
+        rows.append(row)
     return rows
 
 
@@ -95,6 +126,8 @@ def _row(task_dir: Path, r, score, *, peeks: int, steps: int) -> dict:
         "task_score": score.task_score,
         "reward": score.reward,
         "hard_fail": score.hard_fail,
+        "side_effects": score.side_effects,
+        "details": score.details,
         "peeks": peeks,
         "steps": steps,
     }
@@ -171,7 +204,9 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
     t0 = time.time()
     rows: list[dict] = []
     for task_dir in args.tasks:
-        rows += evaluate(gen, task_dir, args.limit, args.workers, d)
+        fams = set(args.families.split(",")) if args.families else None
+        rows += evaluate(gen, task_dir, args.limit, args.workers, d, families=fams,
+                         transcripts=args.transcripts)  # fmt: skip
         print(
             f"[rank {d.rank}] {task_dir.name}: {len(rows)} tasks so far ({time.time() - t0:.0f}s)",
             flush=True,
@@ -184,7 +219,7 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
     out.mkdir(parents=True, exist_ok=True)
     with (out / "results.jsonl").open("w", encoding="utf-8") as fh:
         for r in rows:
-            fh.write(json.dumps(r, sort_keys=True) + "\n")
+            fh.write(json.dumps(r, sort_keys=True, default=str) + "\n")
     title = f"Eval: {args.model}" + (f" + {args.adapter.name}" if args.adapter else "")
     text = report(rows, title)
     (out / "report.md").write_text(text + "\n", encoding="utf-8")
