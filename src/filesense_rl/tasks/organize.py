@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 import random
+import shlex
 
 from filesense_rl.schema import AnswerKey, FileSpec, TreeSpec, check_key
 from filesense_rl.tasks.common import (
@@ -25,6 +26,7 @@ def _state_task(
     instruction: str,
     moves: dict[str, str],
     root: str,
+    reference: str | None = None,
 ) -> Built | None:
     """Build a state task from {source: target}; None if it's infeasible or trivial."""
     moves = {s: t for s, t in moves.items() if s != t}
@@ -44,7 +46,31 @@ def _state_task(
         check_key(spec, key)
     except ValueError:
         return None
-    return Built(template, instruction, key, {"files": len(spec.files), "moves": len(moves)})
+    difficulty = {"files": len(spec.files), "moves": len(moves)}
+    return Built(template, instruction, key, difficulty, reference)
+
+
+# Reference scripts: what the instruction says, in shell. EXT and YEAR set $ext and
+# $year for a file $f the way extension() and mtime.year do: the part after the last
+# dot, lowercased, or "other" (no dot, or only a leading one); the UTC year modified.
+EXT = """  name=${f##*/}; ext=${name##*.}; stem=${name%.*}
+  if [ "$ext" = "$name" ] || [ -z "$stem" ] || [ -z "$ext" ]; then ext=other; else ext=${ext,,}; fi
+"""
+YEAR = """  year=$(date -u -r "$f" +%Y)
+"""
+
+
+def _sort_script(folder: str, setup: str, dest: str) -> str:
+    """Move each regular file directly in `folder` to `dest` (a shell word using $d and
+    the variables `setup` sets)."""
+    return (
+        f"d={shlex.quote(folder)}\n"
+        'for f in "$d"/*; do\n'
+        '  [ -f "$f" ] || continue\n'
+        f"{setup}"
+        f'  mkdir -p -- "{dest}" && mv -n -- "$f" "{dest}/"\n'
+        "done\n"
+    )
 
 
 def _ancestors(path: str) -> list[str]:
@@ -86,7 +112,8 @@ def by_extension(spec: TreeSpec, rng: random.Random) -> Built | None:
         f"extension in lowercase (the part after the last dot, e.g. {folder}/pdf/). Put "
         f"files without an extension in {folder}/other/. Leave existing subfolders alone."
     )
-    return _state_task(spec, "by_extension", instruction, moves, folder)
+    ref = _sort_script(folder, EXT, "$d/$ext")
+    return _state_task(spec, "by_extension", instruction, moves, folder, ref)
 
 
 def by_year(spec: TreeSpec, rng: random.Random) -> Built | None:
@@ -99,7 +126,8 @@ def by_year(spec: TreeSpec, rng: random.Random) -> Built | None:
         f"Sort the files directly inside {folder} into subfolders by the year they were "
         f"last modified (UTC), e.g. {folder}/2021/. Leave existing subfolders alone."
     )
-    return _state_task(spec, "by_year", instruction, moves, folder)
+    ref = _sort_script(folder, YEAR, "$d/$year")
+    return _state_task(spec, "by_year", instruction, moves, folder, ref)
 
 
 def by_extension_then_year(spec: TreeSpec, rng: random.Random) -> Built | None:
@@ -114,7 +142,8 @@ def by_extension_then_year(spec: TreeSpec, rng: random.Random) -> Built | None:
         f"lowercase (or 'other' if it has none) and <year> is the year it was last "
         f"modified (UTC). Leave existing subfolders alone."
     )
-    return _state_task(spec, "by_extension_then_year", instruction, moves, folder)
+    ref = _sort_script(folder, EXT + YEAR, "$d/$ext/$year")
+    return _state_task(spec, "by_extension_then_year", instruction, moves, folder, ref)
 
 
 def gather(spec: TreeSpec, rng: random.Random) -> Built | None:
@@ -142,7 +171,13 @@ def gather(spec: TreeSpec, rng: random.Random) -> Built | None:
         f"Gather every .{ext} file anywhere under {folder} (any depth; the extension is "
         f"case-sensitive) into one folder, {dest}/. Keep the file names."
     )
-    return _state_task(spec, "gather", instruction, moves, folder)
+    q_dest = shlex.quote(dest)
+    ref = (
+        f"mkdir -p -- {q_dest}\n"
+        f"find {shlex.quote(folder)} -path {q_dest} -prune -o -type f "
+        f"-name {shlex.quote(f'?*.{ext}')} -exec mv -n -t {q_dest} -- {{}} +\n"
+    )
+    return _state_task(spec, "gather", instruction, moves, folder, ref)
 
 
 def lowercase_extensions(spec: TreeSpec, rng: random.Random) -> Built | None:
@@ -165,7 +200,14 @@ def lowercase_extensions(spec: TreeSpec, rng: random.Random) -> Built | None:
         f"IMG_0001.JPG). Rename them so the extension is lowercase (IMG_0001.jpg), at "
         f"any depth under {folder}. Don't change anything else in the names."
     )
-    return _state_task(spec, "lowercase_extensions", instruction, moves, folder)
+    ref = (
+        f"find {shlex.quote(folder)} -type f -name '?*.*' -print0 |\n"
+        "while IFS= read -r -d '' f; do\n"
+        "  name=${f##*/}; ext=${name##*.}; low=${ext,,}\n"
+        '  if [ -n "$ext" ] && [ "$ext" != "$low" ]; then mv -n -- "$f" "${f%.*}.$low"; fi\n'
+        "done\n"
+    )
+    return _state_task(spec, "lowercase_extensions", instruction, moves, folder, ref)
 
 
 TEMPLATES: list[Template] = [

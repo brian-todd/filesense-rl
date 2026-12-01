@@ -123,7 +123,7 @@ def test_oracle_noop_and_delete_all(family: str, sandbox_image: str) -> None:
         assert not bad, f"{name}: {bad[:3]}"
 
 
-@pytest.mark.parametrize("fam", ["C", "D", "F"])
+@pytest.mark.parametrize("fam", ["A", "B", "C", "D", "F"])
 def test_reference_scripts_agree_with_the_keys(fam: str, sandbox_image: str) -> None:
     # Reference scripts compute answers with real commands, so this checks the answer
     # keys independently of the Python that built them.

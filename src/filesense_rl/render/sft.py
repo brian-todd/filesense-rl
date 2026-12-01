@@ -91,10 +91,19 @@ Result = tuple[
 def _one_shot(
     records: Sequence[tuple[int, TaskRecord]], workers: int, image: str | None
 ) -> list[Result]:
+    """Replies with the task's reference script (idiomatic shell) where it scores a clean
+    1.0, else the oracle's explicit one."""
+    refs = [(i, r) for i, r in records if r.reference is not None]
+    ref_eps = run_many(
+        [(r.spec, r.key, script_response(r.reference or "")) for _i, r in refs],
+        workers=workers,
+        image=image,
+    )
+    clean = {i for (i, _r), e in zip(refs, ref_eps, strict=True) if e.score.reward == 1.0}
     replies = []
-    for _i, r in records:
-        if r.reference is not None:
-            replies.append(("reference", script_response(r.reference)))
+    for i, r in records:
+        if i in clean:
+            replies.append(("reference", script_response(r.reference or "")))
         else:
             replies.append(("oracle", oracle_response(r.key, r.spec)))
     items = [

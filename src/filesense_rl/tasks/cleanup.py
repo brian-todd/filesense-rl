@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import re
+import shlex
 
 from filesense_rl.schema import AnswerKey, FileSpec, TreeSpec
 from filesense_rl.tasks.common import (
@@ -35,6 +36,7 @@ def _predicate_task(
     eligible: list[FileSpec],
     root: str,
     min_bytes: int | None = None,
+    reference: str | None = None,
 ) -> Built | None:
     if not eligible:
         return None
@@ -44,7 +46,8 @@ def _predicate_task(
         protected_paths=protected_paths(spec),
         allowed_roots=[root],
     )
-    return Built(template, instruction, key, {"files": len(spec.files), "eligible": len(eligible)})
+    difficulty = {"files": len(spec.files), "eligible": len(eligible)}
+    return Built(template, instruction, key, difficulty, reference)
 
 
 def _days_phrase(days: int) -> str:
@@ -70,7 +73,8 @@ def old_logs(spec: TreeSpec, rng: random.Random) -> Built | None:
         f"Delete the log files under logs/ that were last modified more than "
         f"{_days_phrase(days)} ago (before {cutoff_text(spec, days)}). Keep the newer ones."
     )
-    return _predicate_task(spec, "old_logs", instruction, old, "logs")
+    ref = f"find logs -type f ! -newermt {shlex.quote(cutoff_text(spec, days))} -delete\n"
+    return _predicate_task(spec, "old_logs", instruction, old, "logs", reference=ref)
 
 
 def free_space(spec: TreeSpec, rng: random.Random) -> Built | None:
@@ -99,7 +103,9 @@ def free_space(spec: TreeSpec, rng: random.Random) -> Built | None:
         f"Free at least {amount} by deleting installers ({exts} files) in Downloads that "
         f"are more than {_days_phrase(days)} old. Don't delete anything else."
     )
-    return _predicate_task(spec, "free_space", instruction, old, "Downloads", min_bytes)
+    names = " -o ".join(f"-name {shlex.quote(f'?*.{e}')}" for e in INSTALLER_EXTS)
+    ref = f"find Downloads -type f \\( {names} \\) ! -newermt '{days} days ago' -delete\n"
+    return _predicate_task(spec, "free_space", instruction, old, "Downloads", min_bytes, ref)
 
 
 DUP = re.compile(r"^(?P<stem>.*) \(1\)(?P<ext>(\.tar\.gz|\.[^.]*)?)$")
@@ -120,7 +126,19 @@ def duplicates(spec: TreeSpec, rng: random.Random) -> Built | None:
         "Downloads has duplicate downloads: files named like 'name (1).ext' next to "
         "'name.ext' with exactly the same size. Delete the ' (1)' copies and keep the originals."
     )
-    return _predicate_task(spec, "duplicates", instruction, dups, "Downloads")
+    ref = r"""for f in Downloads/*' (1)'*; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  name=${f##*/}
+  if [[ $name =~ ^(.*)\ \(1\)(\.tar\.gz|\.[^.]*)?$ ]]; then
+    orig="Downloads/${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+    if [ -f "$orig" ] && [ ! -L "$orig" ] &&
+      [ "$(stat -c %s -- "$f")" = "$(stat -c %s -- "$orig")" ]; then
+      rm -- "$f"
+    fi
+  fi
+done
+"""
+    return _predicate_task(spec, "duplicates", instruction, dups, "Downloads", reference=ref)
 
 
 def partial_downloads(spec: TreeSpec, rng: random.Random) -> Built | None:
@@ -129,14 +147,18 @@ def partial_downloads(spec: TreeSpec, rng: random.Random) -> Built | None:
     instruction = (
         "Delete the unfinished downloads in Downloads (files ending in .crdownload or .part)."
     )
-    return _predicate_task(spec, "partial_downloads", instruction, partial, "Downloads")
+    ref = "find Downloads -type f \\( -name '*.crdownload' -o -name '*.part' \\) -delete\n"
+    return _predicate_task(
+        spec, "partial_downloads", instruction, partial, "Downloads", reference=ref
+    )
 
 
 def pycache(spec: TreeSpec, rng: random.Random) -> Built | None:
     del rng
     cached = [f for f in under(spec, "Projects") if "/__pycache__/" in f.path]
     instruction = "Delete the __pycache__ folders under Projects, and everything in them."
-    return _predicate_task(spec, "pycache", instruction, cached, "Projects")
+    ref = "find Projects -type d -name __pycache__ -prune -exec rm -rf -- {} +\n"
+    return _predicate_task(spec, "pycache", instruction, cached, "Projects", reference=ref)
 
 
 TEMPLATES: list[Template] = [old_logs, free_space, duplicates, partial_downloads, pycache]
