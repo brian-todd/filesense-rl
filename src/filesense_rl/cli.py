@@ -88,10 +88,11 @@ def _cmd_gen(args: argparse.Namespace) -> int:
 
 def _cmd_sandbox(args: argparse.Namespace) -> int:
     from filesense_rl.env.docker import gc_containers
-    from filesense_rl.env.image import build_image, docker_available
+    from filesense_rl.env.image import build_image, docker_problem
 
-    if not docker_available():
-        print("filesense sandbox: Docker is not available", file=sys.stderr)
+    problem = docker_problem()
+    if problem is not None:
+        print(f"filesense sandbox: Docker is not usable: {problem}", file=sys.stderr)
         return 1
     if args.action == "build":
         print(build_image(quiet=not args.verbose))

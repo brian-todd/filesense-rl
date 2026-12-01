@@ -27,6 +27,10 @@ die() {
 
 cd "$(dirname "$0")/../.."
 [ -f pyproject.toml ] && [ -d train ] || die "can't find the repository"
+if [ "$(id -u)" = 0 ] && [ "$TEST" != 1 ]; then
+  die "run this as your login user (ubuntu), not with sudo: it uses sudo itself where needed"
+fi
+RELOGIN=0
 
 if [ "$TEST" != 1 ]; then
   step "NVIDIA driver (need >= $MIN_DRIVER)"
@@ -85,7 +89,8 @@ print('torch', torch.__version__, 'CUDA', torch.version.cuda, torch.cuda.device_
     uv run filesense sandbox build
   else
     $SUDO usermod -aG docker "$USER"
-    echo "added $USER to the docker group: log out and in again (or 'newgrp docker') before training"
+    RELOGIN=1
+    echo "added $USER to the docker group"
     sg docker -c "docker info >/dev/null" || die "docker still not usable through the docker group"
     sg docker -c "$(command -v uv) run filesense sandbox build"
   fi
@@ -112,3 +117,7 @@ done
 [ "$missing" = 0 ] || echo "copy the missing data before the smoke test"
 
 printf '\nSETUP OK\n'
+if [ "$RELOGIN" = 1 ]; then
+  printf '\nNEXT: you were added to the docker group. Log out (and quit tmux: tmux kill-server),\n'
+  printf 'then log in again before the smoke test; "id -nG" should list docker.\n'
+fi

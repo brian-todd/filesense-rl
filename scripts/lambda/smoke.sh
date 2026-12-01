@@ -8,6 +8,11 @@ export PATH="$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/../.."
 
 DATA=/data/projects/filesense-rl
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker isn't usable as $USER: if setup added you to the docker group, log out (and" >&2
+  echo "tmux kill-server), then log in again. See CHECKLIST.md, Troubleshooting." >&2
+  exit 1
+fi
 GPUS=${1:-2}
 [ -d "$DATA/sft/seed0-life9100-template1800" ] || {
   echo "the SFT build is missing; copy it first (CHECKLIST.md step 4)" >&2

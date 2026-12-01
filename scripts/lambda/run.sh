@@ -12,6 +12,11 @@ export PATH="$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/../.."
 
 DATA=/data/projects/filesense-rl
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker isn't usable as $USER: if setup added you to the docker group, log out (and" >&2
+  echo "tmux kill-server), then log in again. See CHECKLIST.md, Troubleshooting." >&2
+  exit 1
+fi
 GPUS=${GPUS:-$(nvidia-smi -L | wc -l)}
 SFT_BATCH=${SFT_BATCH:-32}
 SFT_STEPS=${SFT_STEPS:-320}     # ~10.3k examples of <= 16k tokens / 32 = about one epoch

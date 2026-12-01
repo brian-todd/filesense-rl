@@ -98,6 +98,8 @@ In the Lambda console (not `shutdown` from inside the instance).
   console; about 10-15 minutes, not tried yet).
 - **The GPUs can't talk** (`train.dist` hangs or fails): rerun it with
   `NCCL_DEBUG=INFO uv run torchrun --standalone --nproc-per-node <N> -m train.dist`.
-- **Docker permission denied:** log out and in again after setup added you to the
-  docker group (or run `newgrp docker`).
+- **Docker permission denied:** after setup adds you to the docker group, log out, quit
+  tmux (`tmux kill-server`: a tmux started earlier keeps the old groups), and log in
+  again; `id -nG` should list `docker`. If it doesn't, `sudo usermod -aG docker ubuntu`
+  and log in again. Run setup as `ubuntu`, never with `sudo`.
 - **Leftover sandbox containers** after a crash: `uv run filesense sandbox gc`.

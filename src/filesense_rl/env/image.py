@@ -31,11 +31,27 @@ def image_tag() -> str:
     return f"{IMAGE_REPO}:{h.hexdigest()[:12]}"
 
 
-def docker_available() -> bool:
+class DockerError(RuntimeError):
+    """Docker can't be used, or the image didn't build; the message says why."""
+
+
+def docker_problem() -> str | None:
+    """Why Docker can't be used here (None if it can): not installed, no daemon, or no
+    permission on its socket."""
     if shutil.which("docker") is None:
-        return False
-    r = subprocess.run(["docker", "info"], capture_output=True, check=False)
-    return r.returncode == 0
+        return "docker is not installed"
+    r = subprocess.run(["docker", "info"], capture_output=True, text=True, check=False)
+    if r.returncode == 0:
+        return None
+    err = (r.stderr or r.stdout).strip().splitlines()
+    msg = err[-1] if err else f"docker info exited {r.returncode}"
+    if "permission denied" in msg.lower():
+        msg += " (add yourself to the docker group, then log out and in again)"
+    return msg
+
+
+def docker_available() -> bool:
+    return docker_problem() is None
 
 
 def image_exists(tag: str) -> bool:
@@ -52,11 +68,22 @@ def build_image(*, quiet: bool = True) -> str:
         cmd = ["docker", "build", "-t", tag, ctx]
         if quiet:
             cmd.insert(2, "-q")
-        subprocess.run(cmd, check=True, capture_output=quiet)
+        r = subprocess.run(cmd, capture_output=quiet, text=True, check=False)
+        if r.returncode != 0:
+            tail = "\n".join((r.stderr or "").strip().splitlines()[-20:])
+            raise DockerError(
+                f"building {tag} failed (exit {r.returncode})" + (f":\n{tail}" if tail else "")
+            )
     return tag
 
 
 def ensure_image() -> str:
-    """The current image's tag, building it if needed."""
+    """The current image's tag, building it if needed. If Docker itself is unusable,
+    says so (DockerError) rather than trying a build that can only fail."""
     tag = image_tag()
-    return tag if image_exists(tag) else build_image()
+    if image_exists(tag):
+        return tag
+    problem = docker_problem()
+    if problem is not None:
+        raise DockerError(f"Docker is not usable: {problem}")
+    return build_image()
