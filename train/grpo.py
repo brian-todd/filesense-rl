@@ -115,6 +115,9 @@ def main(argv: list[str] | None = None) -> int:
         beta=args.beta,
         bf16=True,
         gradient_checkpointing=True,
+        # Every LoRA weight is used in every forward pass (DDP confirmed it on 2 GPUs),
+        # so skip DDP's per-step search for unused ones.
+        ddp_find_unused_parameters=False,
         logging_steps=1,
         save_strategy="no",
         report_to="none",
