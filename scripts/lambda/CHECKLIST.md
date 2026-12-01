@@ -88,7 +88,7 @@ ssh lambda 'tail -f ~/run.out'                                                # 
 
 Settings (environment): `MODEL`, `GPUS` (all), `SFT_BATCH` (32, or the nearest multiple
 of `GPUS`), `SFT_STEPS` (320 = about one epoch), `GRPO_STEPS` (100), `GRPO_TASKS` (1024),
-`EVAL_LIMIT` (all 192 tasks; 39 = 3 per family), `SFT_MAX_LENGTH` (16384). SFT time ≈ steps × 32 × 7,200 tokens ÷
+`EVAL_LIMIT` (all 192 tasks; 26 = 2 per family, the first runs' sets), `SFT_MAX_LENGTH` (16384), `BASE_EVAL` (1; 0 skips the untrained model's eval), `EVAL_EXTRA` (e.g. `--max-new-tokens 512`). SFT time ≈ steps × 32 × 7,200 tokens ÷
 tokens per second.
 
 ## 7. Copy results back (dev machine)

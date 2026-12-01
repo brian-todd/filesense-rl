@@ -24,6 +24,8 @@ SFT_STEPS=${SFT_STEPS:-320}     # ~10.3k examples of <= 16k tokens / 32 = about 
 GRPO_STEPS=${GRPO_STEPS:-100}
 GRPO_TASKS=${GRPO_TASKS:-1024}
 SFT_MAX_LENGTH=${SFT_MAX_LENGTH:-16384}  # tokens; 12288 if long examples run out of memory
+BASE_EVAL=${BASE_EVAL:-1}        # 0: skip evaluating the untrained model
+EVAL_EXTRA=${EVAL_EXTRA:-}       # more eval.report args, e.g. "--max-new-tokens 512"
 EVAL_LIMIT=${EVAL_LIMIT:-}       # first N tasks of each eval set (default: all)
 (( SFT_BATCH % GPUS == 0 )) || { echo "SFT_BATCH ($SFT_BATCH) must divide by GPUS ($GPUS)" >&2; exit 1; }
 
@@ -38,7 +40,10 @@ echo "run on $GPUS GPU(s) -> $OUT"
 echo "SFT $SFT_STEPS steps x $SFT_BATCH examples; GRPO $GRPO_STEPS steps on $GRPO_TASKS tasks"
 limit=()
 [ -n "$EVAL_LIMIT" ] && limit=(--eval-limit "$EVAL_LIMIT")
+base=()
+[ "$BASE_EVAL" = 0 ] && base=(--no-base-eval)
 uv run python -m train.small --model "$MODEL" --gpus "$GPUS" --out "$OUT" "${resume[@]}" "${limit[@]}" \
+  "${base[@]}" --eval-extra "$EVAL_EXTRA" \
   --sft-steps "$SFT_STEPS" --sft-grad-accum $((SFT_BATCH / GPUS)) --grpo-steps "$GRPO_STEPS" \
   --sft-extra "--max-length $SFT_MAX_LENGTH --log-every 10" \
   --grpo-extra "--tasks $GRPO_TASKS --max-prompt-tokens 12288 --max-completion 768" \

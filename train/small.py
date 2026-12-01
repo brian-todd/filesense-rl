@@ -59,6 +59,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--sft-extra", default="", help='more train.sft args, e.g. "--max-length 16384"')
     p.add_argument("--grpo-extra", default="", help='more train.grpo args, e.g. "--tasks 2048"')
     p.add_argument(
+        "--base-eval",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="evaluate the untrained model too (slow for a model that thinks at length)",
+    )
+    p.add_argument(
         "--eval-extra",
         default="",
         help='more eval.report args, e.g. "--families A,G --max-new-tokens 256"',
@@ -150,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         launch("eval.report", ["--tasks", *sets, *limit, *think, *model, *a,
                                *shlex.split(args.eval_extra)], args.gpus)  # fmt: skip
 
-    if stage("eval-base"):
+    if args.base_eval and stage("eval-base"):
         report("--out", str(out / "eval-base"))
     if stage("sft"):
         steps = ["--max-steps", str(args.sft_steps), "--grad-accum", str(args.sft_grad_accum)]
@@ -165,7 +171,8 @@ def main(argv: list[str] | None = None) -> int:
                               *shlex.split(args.grpo_extra)], args.gpus)  # fmt: skip
     if stage("eval-grpo"):
         report("--adapter", str(out / "grpo"), "--out", str(out / "eval-grpo"))
-    text = summary({"base": out / "eval-base", "sft": out / "eval-sft", "grpo": out / "eval-grpo"})
+    evals = {"base": out / "eval-base", "sft": out / "eval-sft", "grpo": out / "eval-grpo"}
+    text = summary({k: d for k, d in evals.items() if (d / "results.jsonl").exists()})
     (out / "summary.md").write_text(text + "\n", encoding="utf-8")
     print(text)
     print(f"done in {time.time() - t0:.0f}s: {out}")
