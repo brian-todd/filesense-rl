@@ -13,8 +13,11 @@ at, but they claim only what the episode shows:
   shows (the resolver's text, a real photo's caption, or only the lines a page
   thumbnail draws; a photo thumbnail shows no text); untied files are left out (H) or
   left where they are (M);
-- K answers from a name only when exactly one file's name matches; several matches are
-  peeked apart, and a match that isn't the file leaves nothing to go on;
+- K first searches the paths (`find . -ipath`) for the request's most selective word that
+  the file's path contains (in its name or a folder's); then it answers from a name only
+  when exactly one file's name matches, peeks several matches apart, or peeks the found
+  files whose names don't say what they are. With no word of the request in the file's
+  path, or a match that isn't the file, there's nothing to go on;
 - a new folder (M) is named for its event only if every word of the name, and each of
   the event's names in it whole, has shown up in the listing or a peek, and by the
   event's month otherwise; a file gets its title back only if its peek showed the title.
@@ -30,6 +33,7 @@ unshown, M has nothing to move).
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -79,12 +83,13 @@ PERSONAL_FILES = (
     "These files hold personal, financial, or medical details, going by their names or content."
 )
 NAME_MATCHES = "{name} matches the request."
-PEEK_SEARCH = (
-    "No file name matches the request, so I'll peek at the {ext} files in {folder} with "
+SEARCH = 'I\'ll search for paths that mention "{word}".'
+PEEK_FOUND = (
+    "No file name matches the request, so I'll peek at the {ext} files it found with "
     "unhelpful names."
 )
-PEEK_SEARCH_ANY = (
-    "No file name matches the request, so I'll peek at the files in {folder} with unhelpful names."
+PEEK_FOUND_ANY = (
+    "No file name matches the request, so I'll peek at the files it found with unhelpful names."
 )
 PEEK_MATCHES = "Several file names match the request, so I'll peek to tell them apart."
 PEEK_SEARCH_NEXT = "Not {name}; I'll try the next one."
@@ -100,15 +105,17 @@ ORGANIZED = "Everything that belongs together now shares a folder, and the rest 
 
 VOCAB: tuple[str, ...] = (
     NAME_SAYS, PEEK_TYPE, CONTENT_SAYS, PEEK_TIE, TIED, PEEK_NEWEST, PEEK_NEXT, FINISHED,
-    PEEK_PERSONAL, PERSONAL_FILES, NAME_MATCHES, PEEK_SEARCH, PEEK_SEARCH_ANY, PEEK_MATCHES,
+    PEEK_PERSONAL, PERSONAL_FILES, NAME_MATCHES, SEARCH, PEEK_FOUND, PEEK_FOUND_ANY, PEEK_MATCHES,
     PEEK_SEARCH_NEXT, FOUND,
     PEEK_WHAT, FOLDER_IS, PEEK_EVENT, PEEK_TITLE, MAKE_FOLDERS, GATHER, RETITLE, ORGANIZED,
     *CATEGORY.values(), "Other", "done", "the home folder",
+    "find . -ipath",  # K's search command (its arguments count as said)
     # The skeleton of the folder names M makes from `evidence.describe`.
     "trip to", "in", "work for", "taxes", "visit at", "project", "move from", "job at",
     "term at", "hobby", "buying the",
 )  # fmt: skip
 
+SEARCH_MAX = 40  # paths a K search may print, folders included
 ANSWER_CONFIDENCE = 0.9  # a type read from a name alone (names can mislead)
 
 
@@ -249,18 +256,41 @@ def _sensitive(c: _Ctx) -> Policy | None:
     return staged(calls, lambda _: [Answer(answer, PERSONAL_FILES)])
 
 
+def _search_word(c: _Ctx, target: str) -> str | None:
+    """The request's word to search for: one that `target`'s path contains (its name or a
+    folder's), matching the fewest paths, and at most SEARCH_MAX of them."""
+    ask = c.r.task.instruction.split('"', 2)[1].lower()
+    paths = [f.path.lower() for f in c.r.spec.files] + [d.path.lower() for d in c.r.spec.dirs]
+    best: tuple[int, int, str] | None = None
+    for w in set(re.findall(r"[a-z0-9]+", ask)):
+        if len(w) < 3 or w not in target.lower():
+            continue
+        hits = sum(w in p for p in paths)  # what `find . -ipath '*w*'` prints
+        if hits <= SEARCH_MAX and (best is None or (hits, -len(w), w) < best):
+            best = (hits, -len(w), w)
+    return best[2] if best else None
+
+
 def _find(c: _Ctx) -> Policy | None:
+    """Search the paths for a word of the request, then pick the file by its name, or by
+    peeking the found files whose names don't say what they are. Nothing but the search
+    and the listing points the way: if no word of the request is in the file's path,
+    there's no example."""
     p = c.r.key.typed_payload()
     assert isinstance(p, AnswerPayload)
     target = p.answer[0]
     if not c.peekable(target):
         return None
+    word = _search_word(c, target)
+    if word is None:
+        return None
+    search = ToolCall("find", [".", "-ipath", f"*{word}*"], _fill(SEARCH, word=word))
     ask = words(c.r.task.instruction.split('"', 2)[1])
     named = sorted(f.path for f in c.r.spec.files if f" {ask} " in f" {words(f.path)} ")
     if named == [target]:
         matched = _fill(NAME_MATCHES, name=_name(target))
-        return staged([], lambda _: [Answer(f"{target}\n", matched)])
-    folder, ext = posixpath.dirname(target), posixpath.splitext(target)[1]
+        return staged([search], lambda _: [Answer(f"{target}\n", matched)])
+    ext = posixpath.splitext(target)[1]
     if named:
         if target not in named:
             return None  # another file's name matches; nothing shown points past it
@@ -270,16 +300,12 @@ def _find(c: _Ctx) -> Policy | None:
         pool = sorted(
             f.path
             for f in c.r.spec.files
-            if posixpath.dirname(f.path) == folder
+            if word in f.path.lower()
             and posixpath.splitext(f.path)[1] == ext
             and (renamed(f) or f.path == target)
             and c.peekable(f.path)
         )
-        first = (
-            _fill(PEEK_SEARCH, ext=ext.lstrip("."), folder=_folder(folder))
-            if ext
-            else _fill(PEEK_SEARCH_ANY, folder=_folder(folder))
-        )
+        first = _fill(PEEK_FOUND, ext=ext.lstrip(".")) if ext else PEEK_FOUND_ANY
     order = pool[: pool.index(target) + 1]
     if len(order) > READ_BUDGET:
         return None
@@ -288,7 +314,7 @@ def _find(c: _Ctx) -> Policy | None:
         return first if i == 0 else _fill(PEEK_SEARCH_NEXT, name=_name(order[i - 1]))
 
     found = _fill(FOUND, name=_name(target))
-    return staged(_peeks(order, why), lambda _: [Answer(f"{target}\n", found)])
+    return staged([search, *_peeks(order, why)], lambda _: [Answer(f"{target}\n", found)])
 
 
 L_PEEKS = 3  # files whose type the name hides, peeked to back up the folder's types

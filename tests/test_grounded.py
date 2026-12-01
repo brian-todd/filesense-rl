@@ -126,7 +126,9 @@ def _tasks(family: str, n: int = 150):
     return [build_task(6262, i, family, "life-small") for i in range(n)]
 
 
-def test_find_answers_from_a_name_only_when_one_name_matches(tmp_path: Path) -> None:
+def test_find_searches_then_answers_from_a_name_only_when_one_name_matches(
+    tmp_path: Path,
+) -> None:
     from filesense_rl.solvers.grounded import NAME_MATCHES, PEEK_MATCHES
     from filesense_rl.tasks.evidence import words
 
@@ -136,19 +138,30 @@ def test_find_answers_from_a_name_only_when_one_name_matches(tmp_path: Path) -> 
         policy = grounded_policy(r, resolver)
         if policy is None:
             continue
-        first = policy([])
+        target = r.key.typed_payload().answer[0]
+        search = policy([])
+        # The search's word comes from the request and is in the file's path.
+        assert isinstance(search, ToolCall)
+        assert search.tool == "find"
+        assert search.args[:2] == [".", "-ipath"]
+        word = search.args[2].strip("*")
+        assert word in r.task.instruction.lower()
+        assert word in target.lower()
+        found = StepResult(index=0, tool="find", argv=search.args, stdout="", stderr="",
+                           exit_code=0, peeked=False)  # fmt: skip
+        then = policy([found])
         ask = words(r.task.instruction.split('"', 2)[1])
         named = [f.path for f in r.spec.files if f" {ask} " in f" {words(f.path)} "]
-        if isinstance(first, Answer):
-            assert (first.why or "").endswith(NAME_MATCHES.removeprefix("{name}"))
+        if isinstance(then, Answer):
+            assert (then.why or "").endswith(NAME_MATCHES.removeprefix("{name}"))
             assert len(named) == 1, (r.task.id, named)
             seen.add("name")
-        elif first.why == PEEK_MATCHES:
+        elif then.why == PEEK_MATCHES:
             assert len(named) > 1
             seen.add("several")
         else:
             assert not named, (r.task.id, named)  # "no file name matches" must be true
-            assert "unnamed" not in (first.why or "")
+            assert word in then.args[0].lower()  # it peeks a file the search found
             seen.add("search")
     assert {"name", "search"} <= seen
 

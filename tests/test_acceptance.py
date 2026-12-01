@@ -492,9 +492,11 @@ def test_sft_build_yields_10000_clean_examples(
         drops = {why: k for (f, why), k in report.dropped.items() if f == fam}
         # A broken policy shows as low scores, leaks, or step limits; "no evidence" is the
         # policies declining what nothing visible supports (L's ambiguous keys, mostly).
+        # K declines more (about 28%): files whose path has no word of the request, which
+        # no search can find; its old oracle reached them through the key's folder.
         failed = sum(k for why, k in drops.items() if why != "no evidence")
         assert failed <= 0.05 * n, (fam, drops)
-        assert drops.get("no evidence", 0) <= 0.15 * n, (fam, drops)
+        assert drops.get("no evidence", 0) <= (0.35 if fam == "K" else 0.15) * n, (fam, drops)
     for e in examples:  # the build filtered these; check again from the saved form
         r = by_id[e.task_id]
         vocab = VOCAB if e.tools else ()
