@@ -202,6 +202,7 @@ def _cmd_sft_build(args: argparse.Namespace) -> int:
     from filesense_rl.content.resolve import Content
     from filesense_rl.content.thumbnail import ThumbStore
     from filesense_rl.env.image import docker_available, ensure_image
+    from filesense_rl.provenance import code_version
     from filesense_rl.render.sft import DEFAULT_ROOT, MIN_TASK_SCORE, build, save
     from filesense_rl.tasks.build import derive_seed, generate
     from filesense_rl.tasks.splits import SPLITS
@@ -240,6 +241,7 @@ def _cmd_sft_build(args: argparse.Namespace) -> int:
         "image_share": args.image_share,
         "min_task_score": MIN_TASK_SCORE,
         "thumbs": str(thumbs.root),
+        "code": code_version(),  # what built it (a check flags data older than the code)
         **report.as_dict(),
     }
     save(examples, out, meta)
