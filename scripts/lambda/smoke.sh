@@ -8,6 +8,7 @@
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/../.."
+source scripts/lambda/lib.sh
 
 DATA=/data/projects/filesense-rl
 MODEL=${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}  # or google/gemma-4-E2B-it
@@ -22,9 +23,10 @@ GPUS=${1:-2}
   exit 1
 }
 OUT=$DATA/checkpoints/smoke-$(date +%Y%m%d-%H%M%S)
-echo "smoke test on $GPUS GPU(s) -> $OUT"
+say "smoke test on $GPUS GPU(s) -> $OUT"
 uv run python -m train.small --model "$MODEL" --gpus "$GPUS" --out "$OUT" \
   --eval-limit 2 --eval-extra "--families A,G --max-new-tokens 256" \
   --sft-steps 5 --sft-grad-accum 2 --grpo-steps 3 \
-  --sft-extra "--families A,G,I --limit 64 --log-every 1" --grpo-extra "--tasks 64" 2>&1 | tee "$OUT.log"
-echo "SMOKE OK: $OUT"
+  --sft-extra "--families A,G,I --limit 64 --log-every 1" --grpo-extra "--tasks 64" 2>&1 \
+  | stamp | tee "$OUT.log"
+say "SMOKE OK: $OUT"

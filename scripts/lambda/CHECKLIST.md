@@ -68,8 +68,8 @@ The eval sets aren't copied: `train.small` makes them (deterministic, a few seco
 
 ## 5. Smoke test, on every GPU (dev machine)
 
-Runs start detached with `nohup`, so they survive a dropped connection or a sleeping
-laptop; a local terminal (herdr, tmux) only keeps the *local* SSH client alive. Watch the
+Every line of the scripts' output starts with the date and time. Runs start detached
+with `nohup`, so they survive a dropped connection or a sleeping laptop; a local terminal (herdr, tmux) only keeps the *local* SSH client alive. Watch the
 output with `tail -f` (Ctrl-c stops watching, not the run).
 
 ```sh
@@ -120,7 +120,7 @@ On the dev machine:
 | --- | --- |
 | Log in | `ssh lambda` |
 | Follow the output | `ssh lambda 'tail -f ~/run.out'` (or `~/smoke.out`) |
-| Progress at a glance | `ssh lambda "grep -aE '^== \|^step \|step_time\|tasks so far' ~/run.out \| tail -5"` |
+| Progress at a glance | `ssh lambda "grep -aE '(^\|:[0-9]{2} )(== \|step )\|step_time\|tasks so far' ~/run.out \| tail -5"` |
 | Still running? | `ssh lambda 'pgrep -af train.small'` (nothing printed: it has ended) |
 | Stop the run | `ssh lambda 'pkill -f train.small; pkill -f torch.distributed.run'`, then clear sandboxes (below) |
 | Resume it (finished stages kept) | step 6's command with `run.sh /data/projects/filesense-rl/checkpoints/run-<time>` and the new settings |

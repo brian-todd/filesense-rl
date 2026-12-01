@@ -10,6 +10,7 @@
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/../.."
+source scripts/lambda/lib.sh
 
 DATA=/data/projects/filesense-rl
 MODEL=${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}  # or google/gemma-4-E2B-it
@@ -37,8 +38,8 @@ else
   OUT=$DATA/checkpoints/run-$(date +%Y%m%d-%H%M%S)
   resume=()
 fi
-echo "run on $GPUS GPU(s) -> $OUT"
-echo "SFT $SFT_STEPS steps x $SFT_BATCH examples; GRPO $GRPO_STEPS steps on $GRPO_TASKS tasks"
+say "run on $GPUS GPU(s) -> $OUT"
+say "SFT $SFT_STEPS steps x $SFT_BATCH examples; GRPO $GRPO_STEPS steps on $GRPO_TASKS tasks"
 limit=()
 [ -n "$EVAL_LIMIT" ] && limit=(--eval-limit "$EVAL_LIMIT")
 base=()
@@ -50,5 +51,5 @@ uv run python -m train.small --model "$MODEL" --gpus "$GPUS" --out "$OUT" "${res
   --sft-steps "$SFT_STEPS" --sft-grad-accum $((SFT_BATCH / GPUS)) --grpo-steps "$GRPO_STEPS" \
   --sft-extra "$sft_extra" \
   --grpo-extra "--tasks $GRPO_TASKS --max-prompt-tokens 12288 --max-completion 768" \
-  2>&1 | tee -a "$OUT.log"
-echo "RUN OK: $OUT"
+  2>&1 | stamp | tee -a "$OUT.log"
+say "RUN OK: $OUT"
