@@ -43,3 +43,11 @@ def test_cli_tasks_gen_split(tmp_path: Path) -> None:
     assert manifest["split"] == "held-out"
     assert manifest["naming_styles"] == ["kebab"]
     assert all(r.spec.persona.naming_style == "kebab" for r in load_task_set(out))
+
+
+def test_only_allowed_style_trees_count_as_attempts() -> None:
+    # Held-out E task 43 of seed 9002 fits on its 5th kebab tree, the 54th tree drawn: when
+    # skipped styles counted as attempts, it failed after 50.
+    r = build_task(9002, 43, "E", "life-small", SPLITS["held-out"])
+    assert r.spec.persona.naming_style == "kebab"
+    assert r.task.family == "E"

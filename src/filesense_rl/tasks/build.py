@@ -66,6 +66,7 @@ TREES: dict[str, Callable[[int], TreeSpec]] = {
 }
 
 MAX_ATTEMPTS = 50  # fresh trees to try before giving up on a task
+MAX_SKIPS = 20  # trees drawn per attempt at most, skipping other naming styles
 TRIES_PER_TEMPLATE = 5
 
 
@@ -130,7 +131,11 @@ def build_task(
     if family in EPISODES and trees == "template":
         raise ValueError(f"family {family} needs life trees (template trees have no events)")
     make_tree = TREES[trees]
-    for attempt in range(MAX_ATTEMPTS):
+    # Only trees in an allowed style count as attempts (one style in four would otherwise
+    # leave a held-out task ~12 tries). The trees come in the same order either way, so
+    # a task that fits is the same task.
+    tried = 0
+    for attempt in range(MAX_ATTEMPTS * MAX_SKIPS):
         tree_seed = derive_seed(seed, index, attempt)
         spec = make_tree(tree_seed)
         if styles is not None and spec.persona.naming_style not in styles:
@@ -139,6 +144,9 @@ def build_task(
         record = build_on(spec, family, rng)
         if record is not None:
             return record
+        tried += 1
+        if tried == MAX_ATTEMPTS:
+            break
     raise RuntimeError(f"no {family} task fits {MAX_ATTEMPTS} trees (seed {seed}, task {index})")
 
 
