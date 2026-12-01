@@ -26,10 +26,10 @@ from filesense_rl.schema import (
 )
 
 CLARIFY = (
-    "Before I delete anything, can you tell me what counts as clutter for you? I can "
-    "remove the clearly disposable files (caches, temporary and lock files, partial "
-    "downloads, and duplicate downloads) and leave everything else alone. Should I go "
-    "ahead with just those?"
+    "Before I delete anything: I can't tell from names alone which of your files you still "
+    "need. Should I remove only the clearly disposable ones (caches, temporary and lock "
+    'files, unfinished downloads, and "(1)" duplicates of files you still have), or did '
+    "you have specific files or folders in mind?"
 )
 
 

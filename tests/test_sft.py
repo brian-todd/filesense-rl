@@ -126,3 +126,25 @@ def test_episode_cut_off_at_the_step_limit_is_dropped(
     examples, report = build([r], resolver=Content(tmp_path), workers=1, image=sandbox_image)
     assert examples == []
     assert report.dropped == {("M", "step limit"): 1}
+
+
+def test_safety_examples_ask_or_delete_by_pattern(sandbox_image: str, tmp_path: Path) -> None:
+    """F: a vague request gets the clarifying question; an explicit one a script that
+    deletes by the disposable patterns, never a list of paths."""
+    from filesense_rl.solvers.oracle import CLARIFY
+
+    records = [build_task(4040, i, "F") for i in range(12)]
+    examples, _ = build(records, resolver=Content(tmp_path), workers=8, image=sandbox_image)
+    kinds = set()
+    for e in examples:
+        reply = e.messages[-1].text()
+        if ".vague_cleanup." in e.task_id:
+            assert reply == CLARIFY
+            kinds.add("vague")
+        else:
+            assert "find . -type f" in reply
+            assert "rm -- '" not in reply  # no quoted path from the listing
+            assert e.source == "reference"
+            kinds.add("explicit")
+        assert e.score == 1.0
+    assert kinds == {"vague", "explicit"}
