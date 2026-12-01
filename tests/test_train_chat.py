@@ -73,6 +73,23 @@ def test_history_matches_training_messages() -> None:
         assert history(PROMPT, actions[:1], steps, thinking=True, field=field) == trained[:4]
 
 
+def test_history_with_thumbnails_matches_training_messages() -> None:
+    from tests.vision import image_episode
+
+    ex = image_episode(["ab" * 32, "cd" * 32])
+    actions = [ToolCall(c.function.name, c.function.arguments["args"], m.reasoning)
+               for m in ex.messages if m.tool_calls for c in m.tool_calls]  # fmt: skip
+    steps = [StepResult(index=k, tool="peek", argv=a.args, stdout=out, stderr="", exit_code=0,
+                        peeked=True, image=img)
+             for k, (a, out, img) in enumerate(zip(actions, ["NOTES\n", "", ""],
+                                                   [None, *ex.images], strict=True))]  # fmt: skip
+    trained, _ = model_messages(ex, thinking=True, field=True, images=True)
+    got = history(PROMPT, actions, steps, thinking=True, field=True, images=True)
+    assert got == trained[:-1]  # all but the answer
+    text_only, _ = model_messages(ex, thinking=True, field=True)
+    assert history(PROMPT, actions, steps, thinking=True, field=True) == text_only[:-1]
+
+
 def render(msgs: list[dict[str, Any]], tools, gen: bool) -> str:
     """A toy template: <role>content</role>, and an open <assistant> to generate."""
     del tools

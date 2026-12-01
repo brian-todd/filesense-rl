@@ -230,24 +230,42 @@ class Generator:
     thinking: bool = True
     max_new_tokens: int = 1024
     max_prompt_tokens: int = 16384
+    vision: Vision | None = None  # a vision model's thumbnails (None: peeks stay text)
     reasoning_field: bool = field(init=False)
 
     def __post_init__(self) -> None:
         self.reasoning_field = uses_reasoning_field(chat_template(self.tok))
 
     @torch.no_grad()
-    def reply(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> str:
+    def reply(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        images: Sequence[str] = (),
+    ) -> str:
+        """The model's next turn. `images`: the thumbnails `messages` hold, in order."""
+        from .vision import mm_token_types
+
         text = renderer(self.tok, thinking=self.thinking)(messages, tools, True)
-        ids = self.tok(text, add_special_tokens=False, return_tensors="pt").input_ids
-        if ids.shape[1] > self.max_prompt_tokens:
+        tokens: list[int] = self.tok(text, add_special_tokens=False).input_ids
+        kw: dict[str, Any] = {}
+        if images:
+            if self.vision is None:
+                raise ValueError("thumbnails, and no vision model")
+            tokens, _ = self.vision.expand(tokens, [IGNORE] * len(tokens), images)
+        if len(tokens) > self.max_prompt_tokens:
             return ""  # too long for this config: an empty reply (scored as such)
-        ids = ids.to(self.model.device)
+        ids = torch.tensor([tokens], device=self.model.device)
+        if images and self.vision is not None:
+            kw = {k: v.to(self.model.device) for k, v in self.vision.inputs(images).items()}
+            kw["mm_token_type_ids"] = mm_token_types(ids, self.vision.image)
         out = self.model.generate(
             input_ids=ids,
             attention_mask=torch.ones_like(ids),
             max_new_tokens=self.max_new_tokens,
             do_sample=False,
             pad_token_id=self.tok.pad_token_id,
+            **kw,
         )
         return str(self.tok.decode(out[0, ids.shape[1] :], skip_special_tokens=False))
 
@@ -258,10 +276,11 @@ class Generator:
 
         def act(steps: list[StepResult]) -> Action:
             del actions[len(steps) :]
-            msgs = history(
-                prompt, actions, steps, thinking=self.thinking, field=self.reasoning_field
-            )
-            action = parse_reply(self.reply(msgs, list(tools)))
+            see = self.vision is not None
+            msgs = history(prompt, actions, steps, thinking=self.thinking,
+                           field=self.reasoning_field, images=see)  # fmt: skip
+            shown = [s.image for s in steps if see and s.image is not None]
+            action = parse_reply(self.reply(msgs, list(tools), shown))
             if isinstance(action, ToolCall):
                 actions.append(action)
             return action

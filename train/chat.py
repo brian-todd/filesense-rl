@@ -165,11 +165,18 @@ def history(
     *,
     thinking: bool,
     field: bool,
+    images: bool = False,
 ) -> list[dict[str, Any]]:
     """An episode so far in chat-template form: the prompt, then each call and its result,
-    rendered as in training."""
+    rendered as in training (with `images`, a thumbnail's result as text and image parts;
+    its SHA-256 is the step's `image`)."""
     out: list[dict[str, Any]] = [dict(m) for m in prompt]
     for action, step in zip(actions, steps, strict=True):
         out.append(assistant_turn("", action.why, action, thinking=thinking, field=field))
-        out.append({"role": "tool", "content": result_text(step)})
+        text = result_text(step)
+        if images and step.image is not None:
+            out.append({"role": "tool", "content": [{"type": "text", "text": text},
+                                                    {"type": "image"}]})  # fmt: skip
+        else:
+            out.append({"role": "tool", "content": text})
     return out

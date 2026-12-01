@@ -107,7 +107,7 @@ fi
 
 step "data copied from the dev machine (CHECKLIST.md step 4)"
 missing=0
-for d in sft/seed0-life9100-template1800-v2 cache/content; do  # eval sets: made by train.small
+for d in sft/seed0-life9100-template1800-v3 cache/content; do  # eval sets: made by train.small
   if [ -e "$DATA/$d" ]; then echo "ok       $d"; else
     echo "missing  $d"
     missing=1

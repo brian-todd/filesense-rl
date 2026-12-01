@@ -212,7 +212,8 @@ def test_image_mode_ties_nothing_by_photo_text(tmp_path: Path) -> None:
         steps: list[StepResult] = []
         action = policy(steps)
         while isinstance(action, ToolCall):
-            assert peek_shows(resolver, r.spec, by_path[action.args[0]], True), r.task.id
+            assert action.args[0] == "--image"  # asks for a thumbnail
+            assert peek_shows(resolver, r.spec, by_path[action.args[1]], True), r.task.id
             peeked += 1
             steps.append(StepResult(index=len(steps), tool="peek", argv=action.args,
                                     stdout="", stderr="", exit_code=0, peeked=True))  # fmt: skip

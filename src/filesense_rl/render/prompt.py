@@ -39,9 +39,9 @@ your home folder is /home/user. You get a listing of the home folder and a quest
 
 You can call tools to look closer: `ls`, `find`, `stat`, and `du` work as usual, with \
 paths relative to the home folder. `peek` shows what one file contains: a short text \
-rendering, or a thumbnail. {peeks} You have at most {max_steps} tool calls, then you \
-must answer. Every tool call has a small cost, and each peek a larger one, so look only \
-where it helps. Don't change any files.
+rendering, or a thumbnail with `peek --image`. {peeks} You have at most {max_steps} tool \
+calls, then you must answer. Every tool call has a small cost, and each peek a larger \
+one, so look only where it helps. Don't change any files.
 
 When you are ready, reply with only the answer, and no tool call:
 - for files or folders, their paths relative to the home folder, one per line;
@@ -61,9 +61,10 @@ You work by calling tools, with paths relative to the home folder. `ls`, `find`,
 and `du` work as usual. `mkdir` and `mv` are GNU coreutils: `mkdir -p` makes nested \
 folders, `mv a b c dest/` (or `mv -t dest a b c`) moves several files or whole folders \
 at once, and `mv old new` renames. `peek` shows what one file contains: a short text \
-rendering, or a thumbnail. {peeks} You have at most {max_steps} tool calls. Every tool \
-call has a small cost, and each peek a larger one, so move many files per call and peek \
-only where it helps. Moving files that are fine where they are also costs a little.
+rendering, or a thumbnail with `peek --image`. {peeks} You have at most {max_steps} tool \
+calls. Every tool call has a small cost, and each peek a larger one, so move many files \
+per call and peek only where it helps. Moving files that are fine where they are also \
+costs a little.
 
 When you are finished, reply with only `done`, and no tool call.\
 """

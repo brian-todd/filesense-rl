@@ -70,12 +70,12 @@ def test_tokenized_labels_are_the_assistant_turns() -> None:
     assert "TASK" not in "".join(runs)
 
 
-def tiny_gemma(**kw):
+def tiny_gemma(vocab: int = 97, **kw):
     """A tiny random Gemma 4 (multimodal class, soft-capped logits like the real one)."""
     tc = transformers.Gemma4TextConfig(
-        vocab_size=97, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+        vocab_size=vocab, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
         num_attention_heads=2, num_key_value_heads=1, head_dim=16, max_position_embeddings=256,
-        hidden_size_per_layer_input=8, vocab_size_per_layer_input=97, num_kv_shared_layers=0,
+        hidden_size_per_layer_input=8, vocab_size_per_layer_input=vocab, num_kv_shared_layers=0,
         sliding_window=8, layer_types=["sliding_attention", "full_attention"],
         final_logit_softcapping=30.0,
     )  # fmt: skip
@@ -250,3 +250,33 @@ def test_sft_loop_trains_on_thumbnails_with_the_vision_tower_frozen(tmp_path) ->
     with pytest.raises(ValueError, match="no vision model"):
         train_loop(model, data[:1], Dist(cuda=False), steps=1, grad_accum=1, lr=1e-2,
                    warmup=1, seed=0, log_every=1)  # fmt: skip
+
+
+def test_generator_shows_the_episodes_thumbnails(gemma_tok, tmp_path, monkeypatch) -> None:
+    """An eval step after a thumbnail peek: the reply gets the thumbnail, and a tiny Gemma
+    (with the real vocabulary, so the real tokenizer fits) generates from its pixels."""
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12")
+    v = tv.vision(gemma_tok, store)
+    model = tiny_gemma(len(gemma_tok), image_token_id=v.image, boi_token_id=v.boi,
+                       eoi_token_id=v.eoi)  # fmt: skip
+    gen = tm.Generator(model, gemma_tok, max_new_tokens=3, vision=v)
+    seen: list = []
+    reply = gen.reply
+
+    def spy(msgs, tools, images=()):
+        seen.append((msgs[-1], list(images)))
+        return reply(msgs, tools, images)  # really generates
+
+    monkeypatch.setattr(gen, "reply", spy)
+    first = ToolCall("peek", ["--image", "b.pdf"])
+    monkeypatch.setattr(tm, "parse_reply", lambda _text: first)
+    act = gen.policy(tv.PROMPT, [])
+    assert act([]) == first
+    assert seen[-1][1] == []
+    step = StepResult(index=0, tool="peek", argv=first.args, stdout="", stderr="",
+                      exit_code=0, peeked=True, image=shas[0])  # fmt: skip
+    act([step])
+    last, images = seen[-1]
+    assert images == shas
+    assert last == {"role": "tool", "content": [{"type": "text", "text": "(no output)"},
+                                                {"type": "image"}]}  # fmt: skip

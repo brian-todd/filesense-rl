@@ -29,8 +29,8 @@ TOOL_HELP = {
     "du": "Show disk usage (GNU du).",
     "mkdir": "Make folders (GNU mkdir; -p makes parents).",
     "mv": "Move or rename files and folders (GNU mv; -t DIR moves several into DIR).",
-    "peek": "Show what one file contains: a short text rendering, or a thumbnail. Takes "
-    "exactly one path, and counts against the peek budget.",
+    "peek": "Show what one file contains: a short text rendering, or with --image first a "
+    "thumbnail picture of it. Takes exactly one path, and counts against the peek budget.",
 }
 
 NO_OUTPUT = "(no output)"

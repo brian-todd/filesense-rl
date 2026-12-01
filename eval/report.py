@@ -9,8 +9,10 @@ One-shot tasks (A-F) get one greedy reply, run once in the sandbox; tool episode
 run turn by turn through the environment, each reply parsed into a tool call or the
 answer. The report gives, per task set (in-distribution, held-out naming style ...), the
 mean task score ("accuracy"), what doing nothing would score, and reward per family,
-and for tool episodes the task score by how many files were peeked. Peeks show text
-(thumbnails need a vision model). Results go to --out as results.jsonl and report.md.
+and for tool episodes the task score by how many files were peeked. A vision model
+chooses each peek's view (`peek_render: choice`: text, or a thumbnail with `peek --image`)
+and the report counts the thumbnails it asked for; a text-only model's peeks show text.
+Results go to --out as results.jsonl and report.md.
 
 On several GPUs, start it with torchrun (one process per GPU, --out required): the
 processes take tasks from a shared queue, and the first writes the merged report.
@@ -30,15 +32,18 @@ from filesense_rl.content.resolve import Content
 from filesense_rl.env.agent import run_agent
 from filesense_rl.env.episode import run_many
 from filesense_rl.env.image import ensure_image
+from filesense_rl.env.tools import IMAGE_FLAG
 from filesense_rl.render.chat import tools_for
 from filesense_rl.render.prompt import episode_messages, one_shot_messages
 from filesense_rl.rewards.verify import score as verify_score
 from filesense_rl.rewards.verify import untouched
+from filesense_rl.schema import EnvConfig
 from filesense_rl.tasks.build import EPISODES, TaskRecord
 from filesense_rl.tasks.store import load_task_set
 from train.dist import Dist, Queue, require_out, setup, teardown
 from train.model import Generator, load_model, load_tokenizer
 from train.sft import SMALL_MODEL
+from train.vision import vision_for
 
 EVAL_ROOT = Path("/data/projects/filesense-rl/eval")
 PEEK_BUCKETS = ((0, 0), (1, 1), (2, 2), (3, 4), (5, 8))
@@ -93,6 +98,9 @@ def evaluate(
     queue = Queue(d, f"eval/{task_dir}")
     image = ensure_image()
     resolver = Content()
+    vision = gen.vision  # a vision model chooses text or a thumbnail per peek
+    env = EnvConfig(peek_render="choice") if vision else None
+    thumbs = vision.thumbs if vision else None
     rows: list[dict] = []
     shot: list[tuple[TaskRecord, str]] = []  # one-shot replies, run together at the end
     while (k := queue.take()) < len(order):
@@ -101,12 +109,15 @@ def evaluate(
             shot.append((r, gen.one_shot(one_shot_messages(r.task, r.spec))))
             continue
         policy = gen.policy(episode_messages(r.task, r.spec), tools_for(r.task.family))
-        e = run_agent(r.spec, r.task, r.key, policy, resolver=resolver, image=image)
+        e = run_agent(r.spec, r.task, r.key, policy, env=env, resolver=resolver,
+                      thumbs=thumbs, image=image)  # fmt: skip
         row = _row(task_dir, r, e.score, peeks=e.peeks, steps=len(e.steps))
+        row["image_peeks"] = sum(st.peeked and st.argv[:1] == [IMAGE_FLAG] for st in e.steps)
         if transcripts:
             row["transcript"] = {
                 "steps": [{"tool": st.tool, "argv": st.argv, "exit": st.exit_code,
-                           "stdout": st.stdout[:TRANSCRIPT_CHARS]} for st in e.steps],
+                           "stdout": st.stdout[:TRANSCRIPT_CHARS], "image": st.image}
+                          for st in e.steps],
                 "answer": e.answer,
             }  # fmt: skip
         rows.append(row)
@@ -178,6 +189,9 @@ def report(rows: list[dict], title: str) -> str:
             for b in order:
                 if b in peeked:
                     lines.append(f"| {b} | {len(peeked[b])} | {_mean(peeked[b]):.3f} |")
+            asked = sum(r.get("image_peeks", 0) for r in tool)
+            lines += ["", f"Peeks that asked for a thumbnail: {asked} of "
+                      f"{sum(r['peeks'] for r in tool)}."]  # fmt: skip
         lines.append("")
     return "\n".join(lines)
 
@@ -206,6 +220,7 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
         thinking=args.thinking,
         max_new_tokens=args.max_new_tokens,
         max_prompt_tokens=args.max_prompt_tokens,
+        vision=vision_for(args.model),
     )
     t0 = time.time()
     rows: list[dict] = []

@@ -1,10 +1,12 @@
 """Build an SFT dataset: run solvers on tasks, keep what the verifiers and leak check pass.
 
-- **One-shot (A-F):** the task's idiomatic reference script where it has one (C, D, F),
-  else the oracle's explicit script; run once in the sandbox.
+- **One-shot (A-F):** the task's idiomatic reference script where it has one (A-D, and
+  F's explicit requests) and it scores a clean 1.0, else the oracle's reply; run once in
+  the sandbox.
 - **Tool episodes (G-M):** the evidence-backed policies (`solvers/grounded.py`), run in
-  the sandbox. A share of content episodes (G-L) peek in image mode, so tool results
-  carry thumbnails; which ones is fixed by the task id.
+  the sandbox with `peek_render: choice`. In a share of content episodes (G-L), fixed by
+  the task id, the policy asks for thumbnails (`peek --image`), so tool results carry
+  them; the rest peek text.
 
 An example is kept only if it doesn't hard-fail, its task score is at least
 MIN_TASK_SCORE, its episode reached an answer within the step limit, and the leak check
@@ -140,7 +142,7 @@ def _episodes(
     image_share: float,
 ) -> list[Result]:
     out: list[Result] = []
-    runs: dict[bool, list[tuple[int, TaskRecord, Recorder]]] = {False: [], True: []}
+    batch: list[tuple[int, TaskRecord, Recorder]] = []
     for i, r in records:
         images = thumbs is not None and r.task.family in CONTENT
         images = images and image_mode(r.task.id, image_share)
@@ -149,12 +151,11 @@ def _episodes(
         if policy is None:
             out.append((i, r, None, "no evidence"))
             continue
-        runs[images].append((i, r, Recorder(policy)))
-    for images, batch in runs.items():
-        if not batch:
-            continue
-        env = EnvConfig(peek_render="image" if images else "text")
-        items = [(r.spec, r.task, r.key, rec) for _i, r, rec in batch]
+        batch.append((i, r, Recorder(policy)))
+    # The model chooses: a peek shows text unless it asks for a thumbnail.
+    env = EnvConfig(peek_render="choice" if thumbs is not None else "text")
+    items = [(r.spec, r.task, r.key, rec) for _i, r, rec in batch]
+    if items:
         eps = run_agents(
             items, workers=workers, image=image, env=env, resolver=resolver, thumbs=thumbs
         )

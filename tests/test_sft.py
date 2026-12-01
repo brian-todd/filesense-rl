@@ -74,6 +74,11 @@ def test_image_peeks_carry_thumbnails(built) -> None:
         for sha in e.images:
             assert list(store.root.rglob(f"{sha}.*")), sha
     assert not any(e.images for e in examples if e.family == "M")  # M peeks text
+    # The environment lets the model choose; these episodes asked for thumbnails.
+    for e in examples:
+        peeks = [c.function.arguments["args"] for m in e.messages for c in m.tool_calls or ()
+                 if c.function.name == "peek"]  # fmt: skip
+        assert all((a[0] == "--image") == (e.family != "M") for a in peeks), e.task_id
 
 
 def test_save_and_load(built, tmp_path: Path) -> None:

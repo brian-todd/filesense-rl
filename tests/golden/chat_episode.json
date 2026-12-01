@@ -1,6 +1,6 @@
 {
  "family": "M",
- "id": "5d2e4fccabd1f585",
+ "id": "878c6de8b6691f5d",
  "images": [],
  "messages": [
   {
@@ -280,7 +280,7 @@
   },
   {
    "function": {
-    "description": "Show what one file contains: a short text rendering, or a thumbnail. Takes exactly one path, and counts against the peek budget.",
+    "description": "Show what one file contains: a short text rendering, or with --image first a thumbnail picture of it. Takes exactly one path, and counts against the peek budget.",
     "name": "peek",
     "parameters": {
      "properties": {

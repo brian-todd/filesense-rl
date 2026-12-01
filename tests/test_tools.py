@@ -284,8 +284,42 @@ def test_peek_image_mode_returns_thumbnails(make_env, tmp_path: Path) -> None:
 
 
 def test_peek_image_mode_needs_a_store(make_env) -> None:
-    with pytest.raises(ValueError, match="ThumbStore"):
-        make_env(read_mode="full", peek_render="image")
+    for render in ("image", "choice"):
+        with pytest.raises(ValueError, match="ThumbStore"):
+            make_env(read_mode="full", peek_render=render)
+
+
+def test_peek_choice_mode_shows_a_thumbnail_when_asked(make_env, tmp_path: Path) -> None:
+    store = ThumbStore(tmp_path)
+    env = make_env(read_mode="sample", read_budget=5, peek_render="choice", thumbs=store)
+    text = env.call("peek", ["docs/a.txt"])
+    assert text.image is None
+    assert text.stdout == "contents of docs/a.txt\n"
+    picture = env.call("peek", ["--image", "docs/a.txt"])
+    assert picture.stdout == ""
+    assert picture.argv == ["--image", "docs/a.txt"]
+    assert picture.image is not None
+    assert store.get(picture.image) == page_png("docs/a.txt")
+    can_not_draw = env.call("peek", ["--image", "has space.txt"])  # falls back to text
+    assert can_not_draw.image is None
+    assert can_not_draw.stdout == "contents of has space.txt\n"
+    for bad in (["--image"], ["--image", "docs/a.txt", "docs/b.txt"]):
+        assert env.call("peek", bad).exit_code == 2
+    assert env.peeks_used == 3
+
+
+def test_peek_text_mode_refuses_thumbnails(make_env) -> None:
+    env = make_env(read_mode="full")
+    step = env.call("peek", ["--image", "docs/a.txt"])
+    assert step.exit_code == 2
+    assert "thumbnails are off" in step.stderr
+    assert not step.peeked
+    assert env.peeks_used == 0
+
+
+def test_peek_image_mode_accepts_the_flag(make_env, tmp_path: Path) -> None:
+    env = make_env(read_mode="full", peek_render="image", thumbs=ThumbStore(tmp_path))
+    assert env.call("peek", ["--image", "docs/a.txt"]).image is not None
 
 
 # --------------------------------------------------------- episode limits --

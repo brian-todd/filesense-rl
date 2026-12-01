@@ -19,7 +19,9 @@ class EnvConfig(SpecModel):
     read_mode: Literal["none", "sample", "full"] = "sample"  # full = no read budget
     read_budget: int = Field(default=8, ge=0)
     sample_strategy: Literal["sequential", "random", "stratified", "agent"] = "stratified"
-    peek_render: Literal["text", "image"] = "text"
+    # What a peek shows: text; a thumbnail where the file can be drawn; or text unless
+    # the call asks for a thumbnail (`peek --image PATH`).
+    peek_render: Literal["text", "image", "choice"] = "text"
     output_limit_bytes: int = Field(default=8192, ge=256)  # per stream, per step
     # Container limits.
     memory_mb: int = Field(default=256, ge=64)

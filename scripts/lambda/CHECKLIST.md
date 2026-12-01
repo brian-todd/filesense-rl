@@ -61,7 +61,7 @@ log out and log in again before anything else.
 
 ```sh
 cd /data/projects/filesense-rl && rsync -aP --relative \
-  sft/seed0-life9100-template1800-v2 cache/content lambda:/data/projects/filesense-rl/
+  sft/seed0-life9100-template1800-v3 cache/content lambda:/data/projects/filesense-rl/
 ```
 
 The eval sets aren't copied: `train.small` makes them (deterministic, a few seconds).

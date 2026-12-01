@@ -40,6 +40,7 @@ from datetime import date
 
 from filesense_rl.content.resolve import Resolver, peek_shows
 from filesense_rl.env.agent import Action, Answer, Policy, ToolCall
+from filesense_rl.env.tools import IMAGE_FLAG
 from filesense_rl.render.listing import shell_escape
 from filesense_rl.render.prompt import episode_messages
 from filesense_rl.rewards.findability import terms
@@ -110,6 +111,7 @@ VOCAB: tuple[str, ...] = (
     PEEK_WHAT, FOLDER_IS, PEEK_EVENT, PEEK_TITLE, MAKE_FOLDERS, GATHER, RETITLE, ORGANIZED,
     *CATEGORY.values(), "Other", "done", "the home folder",
     "find . -ipath",  # K's search command (its arguments count as said)
+    "--image",  # a peek that asks for a thumbnail
     # The skeleton of the folder names M makes from `evidence.describe`.
     "trip to", "in", "work for", "taxes", "visit at", "project", "move from", "job at",
     "term at", "hobby", "buying the",
@@ -443,8 +445,24 @@ POLICIES: dict[str, Callable[[_Ctx], Policy | None]] = {
 }
 
 
+def _asking_for_thumbnails(policy: Policy) -> Policy:
+    """`policy` with each peek asking for a thumbnail (`peek --image PATH`)."""
+
+    def act(steps: list[StepResult]) -> Action:
+        a = policy(steps)
+        if isinstance(a, ToolCall) and a.tool == "peek":
+            return ToolCall("peek", [IMAGE_FLAG, *a.args], a.why)
+        return a
+
+    return act
+
+
 def grounded_policy(r: TaskRecord, resolver: Resolver, *, image: bool = False) -> Policy | None:
     """The evidence-backed policy for a tool-episode task, or None if the key can't be
-    reached with evidence. `resolver` and `image` must be the episode's, so the policy
-    knows what each peek will show (a real photo's caption, or only a thumbnail)."""
-    return POLICIES[r.task.family](_Ctx(r, resolver, image and r.task.family != "M"))
+    reached with evidence. With `image`, its peeks ask for thumbnails (`peek --image`,
+    for `peek_render: choice`; M's never do, since its renames depend on peeked text).
+    `resolver` must be the episode's, so the policy knows what each peek will show (a
+    real photo's caption, or only a thumbnail)."""
+    image = image and r.task.family != "M"
+    policy = POLICIES[r.task.family](_Ctx(r, resolver, image))
+    return _asking_for_thumbnails(policy) if policy is not None and image else policy

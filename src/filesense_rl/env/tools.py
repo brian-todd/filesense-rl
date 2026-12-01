@@ -4,8 +4,9 @@ Tools take an argv (the arguments after the tool name) and never go through a sh
 `ls`, `find`, `stat`, `du`, `mkdir`, `mv`, and `cp` are the real GNU programs, so their
 output is exactly what a user would see. `rm` moves operands into ~/.Trash. `peek` returns
 a file's content rendering, subject to `read_mode` and `read_budget`: text on stdout, or
-with `peek_render: image` a thumbnail (StepResult.image, kept in a ThumbStore) for files
-whose source can draw one.
+a thumbnail (StepResult.image, kept in a ThumbStore) for files whose source can draw one:
+always with `peek_render: image`, and when the call asks (`peek --image PATH`) with
+`peek_render: choice`. With `peek_render: text`, `--image` is an error.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from filesense_rl.schema import EnvConfig, StepResult, TreeSpec, TreeState
 
 SYSTEM_TOOLS = ("ls", "find", "stat", "du", "mkdir", "mv", "cp")
 TOOLS = (*SYSTEM_TOOLS, "rm", "peek")
+IMAGE_FLAG = "--image"  # `peek --image PATH`: a thumbnail, where `peek_render: choice`
 
 # find actions that write, delete, or run commands. Tools are read-only except via
 # mkdir/mv/cp/rm, so these are refused before anything runs.
@@ -72,8 +74,10 @@ class ToolEnv:
         self.sandbox = sandbox
         self.spec: TreeSpec = sandbox.spec
         self.cfg: EnvConfig = sandbox.cfg
-        if self.cfg.peek_render == "image" and thumbs is None:
-            raise ValueError("peek_render: image needs a ThumbStore to keep thumbnails in")
+        if self.cfg.peek_render != "text" and thumbs is None:
+            raise ValueError(
+                f"peek_render: {self.cfg.peek_render} needs a ThumbStore to keep thumbnails in"
+            )
         self.resolver = resolver
         self.thumbs = thumbs
         self.steps: list[StepResult] = []
@@ -173,10 +177,14 @@ class ToolEnv:
         if mode == "sample" and self.peeks_used >= self.cfg.read_budget:
             why = f"read budget exhausted ({self.peeks_used}/{self.cfg.read_budget} peeks used)"
             return self._refused(index, "peek", args, why)
-        if len(args) != 1:
-            return result("", "peek: expected exactly one path\n", 2)
+        asked = bool(args) and args[0] == IMAGE_FLAG
+        if asked and self.cfg.peek_render == "text":
+            return result("", "peek: --image: thumbnails are off here; peek shows text\n", 2)
+        paths = args[1:] if asked else args
+        if len(paths) != 1:
+            return result("", "peek: expected exactly one path (after --image, if given)\n", 2)
 
-        path = args[0]
+        path = paths[0]
         r = self.sandbox.run([*HELPER, "ident", HOME, path], shim=False)
         if r.exit_code != 0:
             raise SandboxError(f"ident failed: {_decode(r.stderr)}")
@@ -188,7 +196,7 @@ class ToolEnv:
             return result("", f"peek: '{shown}': Is a directory\n", 1)
         file_id = info["id"]
         known = file_id is not None and file_id.isdigit() and int(file_id) < len(self.spec.files)
-        want_image = self.cfg.peek_render == "image"
+        want_image = self.cfg.peek_render == "image" or asked
         preview = (
             self.resolver(self.spec, self.spec.files[int(file_id)], want_image) if known else None
         )
