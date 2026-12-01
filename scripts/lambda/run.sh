@@ -12,6 +12,7 @@ export PATH="$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/../.."
 
 DATA=/data/projects/filesense-rl
+MODEL=${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}  # or google/gemma-4-E2B-it
 if ! docker info >/dev/null 2>&1; then
   echo "Docker isn't usable as $USER: if setup added you to the docker group, log out (and" >&2
   echo "tmux kill-server), then log in again. See CHECKLIST.md, Troubleshooting." >&2
@@ -36,7 +37,7 @@ echo "run on $GPUS GPU(s) -> $OUT"
 echo "SFT $SFT_STEPS steps x $SFT_BATCH examples; GRPO $GRPO_STEPS steps on $GRPO_TASKS tasks"
 limit=()
 [ -n "$EVAL_LIMIT" ] && limit=(--eval-limit "$EVAL_LIMIT")
-uv run python -m train.small --gpus "$GPUS" --out "$OUT" "${resume[@]}" "${limit[@]}" \
+uv run python -m train.small --model "$MODEL" --gpus "$GPUS" --out "$OUT" "${resume[@]}" "${limit[@]}" \
   --sft-steps "$SFT_STEPS" --sft-grad-accum $((SFT_BATCH / GPUS)) --grpo-steps "$GRPO_STEPS" \
   --sft-extra "--max-length 16384 --log-every 10" \
   --grpo-extra "--tasks $GRPO_TASKS --max-prompt-tokens 12288 --max-completion 768" \

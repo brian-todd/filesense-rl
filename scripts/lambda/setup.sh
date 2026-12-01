@@ -95,12 +95,13 @@ print('torch', torch.__version__, 'CUDA', torch.version.cuda, torch.cuda.device_
     sg docker -c "$(command -v uv) run filesense sandbox build"
   fi
 
-  step "model weights (Qwen/Qwen2.5-0.5B-Instruct)"
+  MODEL=${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}  # or google/gemma-4-E2B-it (9.6 GB)
+  step "model weights ($MODEL)"
   uv run python -c "
+import sys
 from huggingface_hub import snapshot_download
 from train.model import HF_CACHE
-from train.sft import SMALL_MODEL
-print(snapshot_download(SMALL_MODEL, cache_dir=HF_CACHE))"
+print(snapshot_download(sys.argv[1], cache_dir=HF_CACHE))" "$MODEL"
 fi
 
 command -v tmux >/dev/null || echo "note: tmux is missing ($SUDO apt-get install -y tmux)"

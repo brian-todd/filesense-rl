@@ -8,6 +8,7 @@ export PATH="$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/../.."
 
 DATA=/data/projects/filesense-rl
+MODEL=${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}  # or google/gemma-4-E2B-it
 if ! docker info >/dev/null 2>&1; then
   echo "Docker isn't usable as $USER: if setup added you to the docker group, log out (and" >&2
   echo "tmux kill-server), then log in again. See CHECKLIST.md, Troubleshooting." >&2
@@ -20,7 +21,7 @@ GPUS=${1:-2}
 }
 OUT=$DATA/checkpoints/smoke-$(date +%Y%m%d-%H%M%S)
 echo "smoke test on $GPUS GPU(s) -> $OUT"
-uv run python -m train.small --gpus "$GPUS" --out "$OUT" \
+uv run python -m train.small --model "$MODEL" --gpus "$GPUS" --out "$OUT" \
   --eval-limit 4 --sft-steps 5 --sft-grad-accum 2 --grpo-steps 3 \
   --sft-extra "--limit 64 --log-every 1" --grpo-extra "--tasks 64" 2>&1 | tee "$OUT.log"
 echo "SMOKE OK: $OUT"

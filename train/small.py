@@ -24,7 +24,7 @@ from pathlib import Path
 
 from filesense_rl.cli import main as filesense
 
-from .sft import CHECKPOINTS, DEFAULT_DATA
+from .sft import CHECKPOINTS, DEFAULT_DATA, SMALL_MODEL
 
 TASKS = Path("/data/projects/filesense-rl/tasks")
 # name: tasks gen arguments. 6 tasks per family (the first 2 per family were the sets of
@@ -42,6 +42,7 @@ EVAL_SETS = {
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="train.small", description=__doc__.split("\n\n")[0])
     p.add_argument("--data", type=Path, default=DEFAULT_DATA)
+    p.add_argument("--model", default=SMALL_MODEL, help="e.g. google/gemma-4-E2B-it")
     p.add_argument("--out", type=Path)
     p.add_argument("--sft-steps", type=int, default=60)
     p.add_argument("--sft-grad-accum", type=int, default=4)
@@ -125,6 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     sets = [str(d) for d in eval_sets()]
     limit = ["--limit", str(args.eval_limit)] if args.eval_limit else []
     think = ["--thinking" if args.thinking else "--no-thinking"]
+    model = ["--model", args.model]
     t0 = time.time()
 
     def stage(name: str) -> bool:
@@ -140,20 +142,21 @@ def main(argv: list[str] | None = None) -> int:
         return True
 
     def report(*a: str) -> None:
-        launch("eval.report", ["--tasks", *sets, *limit, *think, *a], args.gpus)
+        launch("eval.report", ["--tasks", *sets, *limit, *think, *model, *a], args.gpus)
 
     if stage("eval-base"):
         report("--out", str(out / "eval-base"))
     if stage("sft"):
         steps = ["--max-steps", str(args.sft_steps), "--grad-accum", str(args.sft_grad_accum)]
-        launch("train.sft", ["--data", str(args.data), *steps, *think, "--out", str(out / "sft"),
-                             *shlex.split(args.sft_extra)], args.gpus)  # fmt: skip
+        launch("train.sft", ["--data", str(args.data), *steps, *think, *model,
+                             "--out", str(out / "sft"), *shlex.split(args.sft_extra)],
+               args.gpus)  # fmt: skip
     if stage("eval-sft"):
         report("--adapter", str(out / "sft"), "--out", str(out / "eval-sft"))
     if stage("grpo"):
         launch("train.grpo", ["--adapter", str(out / "sft"), "--max-steps", str(args.grpo_steps),
-                              "--out", str(out / "grpo"), *shlex.split(args.grpo_extra)],
-               args.gpus)  # fmt: skip
+                              *think, *model, "--out", str(out / "grpo"),
+                              *shlex.split(args.grpo_extra)], args.gpus)  # fmt: skip
     if stage("eval-grpo"):
         report("--adapter", str(out / "grpo"), "--out", str(out / "eval-grpo"))
     text = summary({"base": out / "eval-base", "sft": out / "eval-sft", "grpo": out / "eval-grpo"})

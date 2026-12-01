@@ -34,8 +34,9 @@ and never committed. Adapters trained from them carry the base model's license.
 - **Qwen2.5-0.5B-Instruct** ([`Qwen/Qwen2.5-0.5B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct)):
   Apache-2.0. The 0.5B stand-in for Phase 9's small end-to-end config (text only).
 - **Gemma 4 E2B** ([`google/gemma-4-E2B-it`](https://huggingface.co/google/gemma-4-E2B-it)):
-  Apache-2.0. The base model for full runs (not downloaded yet). Its chat template was read
-  from the Hub to check the SFT format.
+  Apache-2.0, not gated. The base model for full runs: weights (9.6 GB) downloaded on
+  2026-12-01 into the data root's cache (`cache/hf`), never the repository; rented machines
+  download their own copy (`scripts/lambda/setup.sh`).
 
 ## Dropped sources
 

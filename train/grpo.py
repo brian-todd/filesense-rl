@@ -38,6 +38,12 @@ from .sft import CHECKPOINTS, SMALL_MODEL
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="train.grpo", description=__doc__.split("\n\n")[0])
     p.add_argument("--model", default=SMALL_MODEL)
+    p.add_argument(
+        "--thinking",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="the chat template's thinking mode, as in SFT and eval",
+    )
     p.add_argument("--adapter", type=Path, help="start from this (SFT) LoRA adapter")
     p.add_argument("--out", type=Path, help="adapter dir (default: checkpoints/grpo-<time>)")
     p.add_argument("--tasks", type=int, default=512, help="tasks generated (before filtering)")
@@ -76,7 +82,11 @@ def main(argv: list[str] | None = None) -> int:
     families = args.families.split(",")
     for r in generate(args.seed, args.tasks, families, args.trees, SPLITS["train"]):
         prompt = one_shot_messages(r.task, r.spec)
-        text = str(tok.apply_chat_template(prompt, tokenize=False, add_generation_prompt=True))
+        text = str(
+            tok.apply_chat_template(
+                prompt, tokenize=False, add_generation_prompt=True, enable_thinking=args.thinking
+            )
+        )
         if len(tok(text, add_special_tokens=False).input_ids) > args.max_prompt_tokens:
             continue
         rows.append({"prompt": prompt, "task": len(records)})
@@ -110,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         gradient_accumulation_steps=args.num_generations * args.grad_accum,
         steps_per_generation=args.num_generations,  # generate one group at a time
         max_completion_length=args.max_completion,
+        chat_template_kwargs={"enable_thinking": args.thinking},
         learning_rate=args.lr,
         max_steps=args.max_steps,
         beta=args.beta,
