@@ -41,7 +41,7 @@ from filesense_rl.tasks.build import CONTENT, EPISODES, TaskRecord
 
 DEFAULT_ROOT = Path("/data/projects/filesense-rl/sft")
 MIN_TASK_SCORE = 0.7
-IMAGE_SHARE = 0.25  # of content episodes (G-L) that peek in image mode
+IMAGE_SHARE = 0.5  # of content episodes (G-L) whose peeks ask for thumbnails
 
 
 @dataclass
