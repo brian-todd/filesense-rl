@@ -19,10 +19,11 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 GPUS=${GPUS:-$(nvidia-smi -L | wc -l)}
-SFT_BATCH=${SFT_BATCH:-32}
+SFT_BATCH=${SFT_BATCH:-$(( 32 / GPUS * GPUS ))}  # 32, or the nearest multiple of GPUS below it
 SFT_STEPS=${SFT_STEPS:-320}     # ~10.3k examples of <= 16k tokens / 32 = about one epoch
 GRPO_STEPS=${GRPO_STEPS:-100}
 GRPO_TASKS=${GRPO_TASKS:-1024}
+SFT_MAX_LENGTH=${SFT_MAX_LENGTH:-16384}  # tokens; 12288 if long examples run out of memory
 EVAL_LIMIT=${EVAL_LIMIT:-}       # first N tasks of each eval set (default: all)
 (( SFT_BATCH % GPUS == 0 )) || { echo "SFT_BATCH ($SFT_BATCH) must divide by GPUS ($GPUS)" >&2; exit 1; }
 
@@ -39,7 +40,7 @@ limit=()
 [ -n "$EVAL_LIMIT" ] && limit=(--eval-limit "$EVAL_LIMIT")
 uv run python -m train.small --model "$MODEL" --gpus "$GPUS" --out "$OUT" "${resume[@]}" "${limit[@]}" \
   --sft-steps "$SFT_STEPS" --sft-grad-accum $((SFT_BATCH / GPUS)) --grpo-steps "$GRPO_STEPS" \
-  --sft-extra "--max-length 16384 --log-every 10" \
+  --sft-extra "--max-length $SFT_MAX_LENGTH --log-every 10" \
   --grpo-extra "--tasks $GRPO_TASKS --max-prompt-tokens 12288 --max-completion 768" \
   2>&1 | tee -a "$OUT.log"
 echo "RUN OK: $OUT"

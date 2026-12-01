@@ -5,27 +5,40 @@ counts; shutting down from inside does not stop billing). Terminating deletes th
 instance's disk, so copy results back first, or keep the data root on a persistent
 filesystem. Everything not needing the GPUs is done before launch.
 
-Rough times: setup 5 min, data copy 1-2 min, smoke test 10 min, the full 0.5B run
-about 1-2 hours on 8 GPUs (GRPO's speed is the unknown: check it after a few steps).
+`MODEL` picks the model for setup, the smoke test, and the run:
+`Qwen/Qwen2.5-0.5B-Instruct` (the default) or `google/gemma-4-E2B-it`. Use GPUs with at
+least 40 GB each for Gemma (A6000, L40S, A100, H100).
+
+Measured on 2 A6000s (2026-12-01, the 0.5B model): setup 5 min, smoke test 6 min, SFT
+~16k tokens/s, GRPO ~50 s/step, eval ~7 s per task per GPU. Gemma 4 E2B has about 4x the
+compute per token: size its run from its smoke test.
 
 ## 0. Before launch (dev machine)
 
 - All changes committed: the code is copied from `HEAD`.
+- `rm -f ~/.ssh/known_hosts_lambda`: a new instance has a new host key, and IPs get reused.
+- `ssh-add ~/.ssh/lambda_cloud` if Claude runs commands over SSH (the key has a passphrase).
 - Optional: a persistent filesystem (Lambda console, Storage), **in the region of the
-  instance**; it can only be attached at launch. It keeps checkpoints if the instance
-  goes away, and the data and packages for a later trip.
+  instance**; it can only be attached at launch.
 
 ## 1. Launch
 
-Pick the instance (8 GPUs for the full run; the smoke test uses 2 of them), attach the
-filesystem if any, and add the instance to `~/.ssh/config`:
+Image: **Lambda Stack 24.04** (driver 580+, Docker included). Key: the one in
+`~/.ssh/lambda_cloud`. Then put the instance's public IP in `~/.ssh/config`:
 
 ```
 Host lambda
   HostName <instance IP>
   User ubuntu
   IdentityFile ~/.ssh/lambda_cloud
+  IdentitiesOnly yes
+  UserKnownHostsFile ~/.ssh/known_hosts_lambda
+  StrictHostKeyChecking accept-new
+  ServerAliveInterval 60
 ```
+
+The public IP shows once the instance passes its health checks (a few minutes).
+First check: `ssh lambda nvidia-smi` (driver 580 or newer, top right).
 
 ## 2. Copy the code
 
@@ -33,15 +46,16 @@ Host lambda
 git archive --format=tar HEAD | ssh lambda 'mkdir -p ~/filesense-rl && tar -x -C ~/filesense-rl'
 ```
 
-## 3. Set up
+## 3. Set up (about 5 min)
 
 ```sh
 ssh lambda
-cd ~/filesense-rl && bash scripts/lambda/setup.sh          # or: ... setup.sh /lambda/nfs/<filesystem>
+cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it bash scripts/lambda/setup.sh
 ```
 
-It stops at the first failed check (driver >= 580, torch on the GPUs, the GPUs talking
-over NCCL, Docker). If it added you to the docker group, log out and in again.
+Run it as `ubuntu`, never with `sudo`. It stops at the first failed check (driver, torch
+on the GPUs, NCCL, Docker). If it ends with "NEXT: ... docker group", quit tmux
+(`tmux kill-server`), log out, and log in again before anything else.
 
 ## 4. Copy the data (dev machine; about 200 MB)
 
@@ -52,31 +66,27 @@ cd /data/projects/filesense-rl && rsync -aP --relative \
 
 The eval sets aren't copied: `train.small` makes them (deterministic, a few seconds).
 
-## 5. Smoke test (about 10 min)
+## 5. Smoke test, on every GPU
 
 ```sh
 ssh lambda
-cd ~/filesense-rl && bash scripts/lambda/smoke.sh 2      # ends with SMOKE OK
+tmux new -s fs
+cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it bash scripts/lambda/smoke.sh <GPUs>   # ends with SMOKE OK
 ```
+
+Its SFT `tok/s`, GRPO `step_time`, and eval `tasks so far` times size the run.
 
 ## 6. The run, in tmux
 
 ```sh
-ssh lambda
-tmux new -s fs                                  # detach: Ctrl-b d; back: tmux attach -t fs
-cd ~/filesense-rl && bash scripts/lambda/run.sh    # ends with RUN OK
+cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it SFT_STEPS=<n> GRPO_STEPS=<n> EVAL_LIMIT=<n> \
+  bash scripts/lambda/run.sh                                                  # ends with RUN OK
 ```
 
-Settings come from the environment: `GPUS`, `SFT_BATCH` (32), `SFT_STEPS` (320, about
-one epoch), `GRPO_STEPS` (100), `GRPO_TASKS` (1024), `EVAL_LIMIT` (all). To follow it from the dev machine:
-`ssh lambda 'tail -f /data/projects/filesense-rl/checkpoints/run-*.log'`.
-
-When GRPO starts, look at its seconds per step. If 100 steps would take too long, stop
-it (Ctrl-c) and resume with fewer; finished stages are kept:
-
-```sh
-GRPO_STEPS=40 bash scripts/lambda/run.sh /data/projects/filesense-rl/checkpoints/run-<time>
-```
+Settings (environment): `MODEL`, `GPUS` (all), `SFT_BATCH` (32, or the nearest multiple
+of `GPUS`), `SFT_STEPS` (320 = about one epoch), `GRPO_STEPS` (100), `GRPO_TASKS` (1024),
+`EVAL_LIMIT` (all 192 tasks; 39 = 3 per family), `SFT_MAX_LENGTH` (16384). SFT time ≈ steps × 32 × 7,200 tokens ÷
+tokens per second.
 
 ## 7. Copy results back (dev machine)
 
@@ -84,23 +94,49 @@ GRPO_STEPS=40 bash scripts/lambda/run.sh /data/projects/filesense-rl/checkpoints
 rsync -aP lambda:/data/projects/filesense-rl/checkpoints/ /data/projects/filesense-rl/checkpoints/lambda/
 ```
 
-Check `summary.md` and the adapters arrived before the next step.
+Check `summary.md` and the adapters arrived (`ls .../lambda/run-*/{sft,grpo}`).
 
 ## 8. Terminate
 
 In the Lambda console (not `shutdown` from inside the instance).
 
+## Quick reference
+
+On the dev machine:
+
+| What | Command |
+| --- | --- |
+| Log in | `ssh lambda` |
+| Follow the run's log | `ssh lambda 'tail -f /data/projects/filesense-rl/checkpoints/run-*.log'` |
+| Progress at a glance | `ssh lambda "grep -aE '^== \|^step \|step_time\|tasks so far' /data/projects/filesense-rl/checkpoints/run-*.log \| tail -5"` |
+| GPU use | `ssh lambda nvidia-smi` |
+| Disk | `ssh lambda df -h /data/projects/filesense-rl/` |
+| Results so far (any time) | step 7's `rsync` |
+| New code onto the instance | step 2's `git archive` (overwrites; doesn't delete removed files) |
+
+On the instance:
+
+| What | Command |
+| --- | --- |
+| Back into the run | `tmux attach -t fs` (detach: Ctrl-b d; list: `tmux ls`) |
+| Stop the run | in tmux, Ctrl-c (or `pkill -f train.small`) |
+| Resume it (finished stages kept) | `MODEL=... GRPO_STEPS=<n> bash scripts/lambda/run.sh /data/projects/filesense-rl/checkpoints/run-<time>` |
+| Leftover sandboxes after a crash | `cd ~/filesense-rl && uv run filesense sandbox gc` |
+| Docker usable? | `docker info >/dev/null && echo ok`; `id -nG` lists `docker` |
+| GPUs talking? | `uv run torchrun --standalone --nproc-per-node <N> -m train.dist` |
+
 ## Troubleshooting
 
 - **Old driver** (setup stops at the first check): torch 2.15 ships only CUDA 13 builds,
-  which need driver 580 or newer, and no older torch has Python 3.15 wheels. Either
-  terminate and try another instance type or region, or update Lambda Stack
+  which need driver 580 or newer, and no older torch has Python 3.15 wheels. Terminate
+  and try another instance type or region, or update Lambda Stack
   (`sudo apt-get update && sudo apt-get -y dist-upgrade`, then restart from the
   console; about 10-15 minutes, not tried yet).
-- **The GPUs can't talk** (`train.dist` hangs or fails): rerun it with
-  `NCCL_DEBUG=INFO uv run torchrun --standalone --nproc-per-node <N> -m train.dist`.
-- **Docker permission denied:** after setup adds you to the docker group, log out, quit
-  tmux (`tmux kill-server`: a tmux started earlier keeps the old groups), and log in
-  again; `id -nG` should list `docker`. If it doesn't, `sudo usermod -aG docker ubuntu`
-  and log in again. Run setup as `ubuntu`, never with `sudo`.
-- **Leftover sandbox containers** after a crash: `uv run filesense sandbox gc`.
+- **The GPUs can't talk** (`train.dist` hangs or fails): rerun it with `NCCL_DEBUG=INFO`.
+- **Docker permission denied:** quit tmux (`tmux kill-server`: a tmux started earlier
+  keeps the old groups), log out, and log in again; `id -nG` should list `docker`. If it
+  doesn't, `sudo usermod -aG docker ubuntu` and log in again.
+- **"no such identity" or "Permission denied (publickey)":** `IdentityFile` must name the
+  key chosen at launch (`~/.ssh/lambda_cloud`), and that key loaded (`ssh-add`).
+- **Out of GPU memory on long examples:** rerun with `SFT_MAX_LENGTH=12288` (98.5% of
+  examples fit; the default is 16384).
