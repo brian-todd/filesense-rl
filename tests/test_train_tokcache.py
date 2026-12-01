@@ -82,3 +82,25 @@ def test_other_processes_wait_for_the_first(tok, tmp_path: Path) -> None:
     assert time.time() - t0 >= 0.9
     assert not cached
     assert list(got) == list(store)
+
+
+def test_thumbnails_survive_the_cache(tmp_path: Path) -> None:
+    from tests import vision as tv
+
+    try:
+        gemma = load_tokenizer(tv.GEMMA)
+    except OSError:
+        pytest.skip("Gemma's tokenizer isn't cached")
+    store, shas = tv.thumbs(tmp_path / "content", "INVOICE\nTotal $12", "RECEIPT\nCafe")
+    v = tv.vision(gemma, store)
+    exs = [tv.image_episode(shas, "G.0"), examples(1)[0], tv.image_episode(shas[::-1], "G.2")]
+    built = tokcache.build(exs, tv.GEMMA, thinking=True, vision=v, workers=2)
+    assert [t.images for t in built] == [tuple(shas), (), tuple(shas[::-1])]
+    for k, e in enumerate(exs):
+        assert built[k] == tokenize(e, gemma, thinking=True, vision=v)
+    path = tmp_path / "x.npz"
+    tokcache.save(built, path)
+    again = tokcache.load(path)
+    assert list(again) == list(built)
+    assert [t.images for t in again.subset([2, 1])] == [tuple(shas[::-1]), ()]
+    assert tokcache.cache_key(exs, gemma, True, v) != tokcache.cache_key(exs, gemma, True)

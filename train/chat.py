@@ -3,11 +3,12 @@
 Pure Python (no torch), so it is tested in the default suite.
 
 - **Messages:** an SFTExample's messages as a chat template takes them, content as plain
-  strings. With `thinking`, a step's rationale goes where the template puts reasoning:
-  Gemma 4 renders a `reasoning` field in its thinking channel; a template with no such
-  field (Qwen2.5) gets it as a `<think>...</think>` block at the start of the content,
-  which `parse_reply` strips, so a rationale never mixes into an answer the verifier
-  reads. Without `thinking`, rationales are dropped.
+  strings (or parts, for a vision model's thumbnails). With `thinking`, a step's
+  rationale goes where the template puts reasoning: Gemma 4 renders a `reasoning` field
+  in its thinking channel; a template with no such field (Qwen2.5) gets it as a
+  `<think>...</think>` block at the start of the content, which `parse_reply` strips,
+  so a rationale never mixes into an answer the verifier reads. Without `thinking`,
+  rationales are dropped.
 - **Spans:** the character spans of the text the model must produce (each assistant
   turn, through its end-of-turn marker), found by rendering each prefix of the
   conversation and checking it is a prefix of the whole.
@@ -24,7 +25,7 @@ from typing import Any
 
 from filesense_rl.env.agent import Answer, ToolCall
 from filesense_rl.render.chat import result_text
-from filesense_rl.schema import SFTExample, StepResult
+from filesense_rl.schema import Message, SFTExample, StepResult
 
 Render = Callable[[list[dict[str, Any]], list[dict[str, Any]] | None, bool], str]
 THINK_OPEN, THINK_CLOSE = "<think>\n", "\n</think>\n"
@@ -57,13 +58,23 @@ def assistant_turn(
     return msg
 
 
+def _parts(m: Message) -> list[dict[str, Any]]:
+    return [{"type": "text", "text": p.text} if p.type == "text" else {"type": "image"}
+            for p in m.content]  # fmt: skip
+
+
 def model_messages(
-    example: SFTExample, *, thinking: bool, field: bool
+    example: SFTExample, *, thinking: bool, field: bool, images: bool = False
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
-    """The example's messages and tools for a chat template (text only)."""
+    """The example's messages and tools for a chat template. With `images`, a message
+    holding a thumbnail keeps its parts (the template writes an image placeholder after
+    the text); without, only the text."""
     out: list[dict[str, Any]] = []
     for m in example.messages:
         text = m.text()
+        if images and m.role != "assistant" and any(p.type == "image" for p in m.content):
+            out.append({"role": m.role, "content": _parts(m)})
+            continue
         if m.role == "assistant":
             call = None
             if m.tool_calls:

@@ -5,8 +5,9 @@ Run from the repository root (needs `uv sync --group train` and a GPU):
     uv run python -m train.sft --data /data/projects/filesense-rl/sft/<set> --max-steps 200
     uv run torchrun --nproc-per-node 8 -m train.sft --out <dir> ...   # one process per GPU
 
-Examples with image peeks are left out for text-only models, and examples longer than
---max-length tokens are skipped (both counted in train_meta.json). Tokens are cached in
+Examples with image peeks are left out for text-only models (a vision model sees their
+thumbnails, from the content cache), and examples longer than --max-length tokens are
+skipped (both counted in train_meta.json). Tokens are cached in
 the data root (train/tokcache.py), so only the first run on a dataset tokenizes. Batches are one
 example per process (prompts are long); --grad-accum sums gradients over several, so a
 step covers grad-accum x processes examples. The adapter and train_meta.json are
@@ -33,6 +34,7 @@ from filesense_rl.render.sft import load
 from .dist import Dist, require_out, setup, teardown
 from .model import Tokenized, assistant_loss, load_model
 from .tokcache import tokenized
+from .vision import Vision, vision_for
 
 DEFAULT_DATA = Path("/data/projects/filesense-rl/sft/seed0-life9100-template1800-v2")
 CHECKPOINTS = Path("/data/projects/filesense-rl/checkpoints")
@@ -71,8 +73,10 @@ class _Loss(torch.nn.Module):
         super().__init__()
         self.model = model
 
-    def forward(self, input_ids: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
-        return assistant_loss(self.model, input_ids, labels)
+    def forward(
+        self, input_ids: torch.Tensor, labels: torch.Tensor, images: dict[str, torch.Tensor]
+    ) -> torch.Tensor:
+        return assistant_loss(self.model, input_ids, labels, images or None)
 
 
 def train_loop(
@@ -86,13 +90,14 @@ def train_loop(
     warmup: int,
     seed: int,
     log_every: int,
+    vision: Vision | None = None,
 ) -> list[float]:
     """AdamW with warmup and cosine decay; returns the loss per optimizer step.
 
     Every process walks the same shuffled order (one seed); each micro-step draws one
     example per process, so a step covers d.world * grad_accum examples, and DDP
     averages the gradients: the same update one process makes with grad_accum
-    multiplied by d.world.
+    multiplied by d.world. An example's thumbnails go in as pixel inputs (`vision`).
     """
     from torch.nn.parallel import DistributedDataParallel
 
@@ -134,11 +139,16 @@ def train_loop(
             t = data[draw()]
             ids = torch.tensor([t.input_ids], device=d.device)
             labels = torch.tensor([t.labels], device=d.device)
+            images = {}
+            if t.images:
+                if vision is None:
+                    raise ValueError("an example with thumbnails, and no vision model")
+                images = {k: v.to(d.device) for k, v in vision.inputs(t.images).items()}
             last = micro == grad_accum - 1
             # Gradients are averaged across processes on the last micro-step only.
             with contextlib.nullcontext() if ddp is None or last else ddp.no_sync():
                 with torch.autocast(d.device.type, dtype=torch.bfloat16):
-                    loss = net(ids, labels) / grad_accum
+                    loss = net(ids, labels, images) / grad_accum
                 loss.backward()
             total += loss.item()
             tokens += len(t.input_ids)
@@ -181,12 +191,15 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
         keep = set(args.families.split(","))
         examples = [e for e in examples if e.family in keep]
     skipped: Counter[str] = Counter()
-    text_only = [e for e in examples if not e.images]
-    skipped["images"] = len(examples) - len(text_only)
-    examples = text_only[: args.limit] if args.limit else text_only
+    vision = vision_for(args.model)
+    if vision is None:
+        text_only = [e for e in examples if not e.images]
+        skipped["images"] = len(examples) - len(text_only)
+        examples = text_only
+    examples = examples[: args.limit] if args.limit else examples
 
     t0 = time.time()
-    store, cached = tokenized(examples, args.model, thinking=args.thinking, d=d)
+    store, cached = tokenized(examples, args.model, thinking=args.thinking, vision=vision, d=d)
     keep = [i for i in range(len(store)) if store.length(i) <= args.max_length]
     skipped["too long"] = len(store) - len(keep)
     data = store.subset(keep)
@@ -218,6 +231,7 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
         warmup=args.warmup,
         seed=args.seed,
         log_every=args.log_every,
+        vision=vision,
     )
     if d.main:
         out.mkdir(parents=True, exist_ok=True)
@@ -228,6 +242,7 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
             "thinking": args.thinking,
             "examples": len(data),
             "families": dict(sorted(families.items())),
+            "with_images": sum(bool(examples[i].images) for i in keep) if vision else 0,
             "skipped": dict(skipped),
             "steps": steps,
             "grad_accum": args.grad_accum,

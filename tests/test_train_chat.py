@@ -138,3 +138,22 @@ def test_parse_reply_that_starts_inside_an_open_thought() -> None:
 def test_parse_reply_cut_off_while_thinking_has_no_answer() -> None:
     text = "<|channel>thought\n1. Analyze the request: the user wants"
     assert parse_reply(text) == Answer("", "1. Analyze the request: the user wants")
+
+
+def test_thumbnails_become_image_parts_only_for_a_vision_model() -> None:
+    actions: list[Any] = [ToolCall("peek", ["a.pdf"], "Peek."), Answer("invoice 1\n", "Done.")]
+    steps = [StepResult(index=0, tool="peek", argv=["a.pdf"], stdout="", stderr="",
+                        exit_code=0, peeked=True, image="ab" * 32)]  # fmt: skip
+    ex = episode_example(
+        task_id="G.x", family="G", prompt=PROMPT, actions=actions, steps=steps, score=1.0
+    )
+    assert ex.images == ["ab" * 32]
+    with_images, _ = model_messages(ex, thinking=True, field=True, images=True)
+    assert with_images[3] == {
+        "role": "tool",
+        "content": [{"type": "text", "text": "(no output)"}, {"type": "image"}],
+    }
+    text_only, _ = model_messages(ex, thinking=True, field=True)
+    assert text_only[3] == {"role": "tool", "content": "(no output)"}
+    assert with_images[:3] == text_only[:3]
+    assert with_images[4:] == text_only[4:]

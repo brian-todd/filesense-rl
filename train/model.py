@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenizerBase
@@ -28,6 +28,9 @@ from .chat import (
     parse_reply,
     uses_reasoning_field,
 )
+
+if TYPE_CHECKING:
+    from .vision import Vision
 
 HF_CACHE = Path("/data/projects/filesense-rl/cache/hf")
 IGNORE = -100
@@ -128,16 +131,25 @@ def renderer(tok: PreTrainedTokenizerBase, *, thinking: bool = False):
 class Tokenized:
     input_ids: list[int]
     labels: list[int]  # IGNORE outside assistant turns
+    images: tuple[str, ...] = ()  # thumbnail SHA-256s, in the order their tokens appear
 
     @property
     def trained(self) -> int:
         return sum(t != IGNORE for t in self.labels)
 
 
-def tokenize(example: SFTExample, tok: PreTrainedTokenizerBase, *, thinking: bool) -> Tokenized:
-    """The example's tokens, labeled only inside assistant turns."""
+def tokenize(
+    example: SFTExample,
+    tok: PreTrainedTokenizerBase,
+    *,
+    thinking: bool,
+    vision: Vision | None = None,
+) -> Tokenized:
+    """The example's tokens, labeled only inside assistant turns. With `vision`, its
+    thumbnails become image tokens (unlabeled); without, only their tool results' text."""
     field = uses_reasoning_field(chat_template(tok))
-    msgs, tools = model_messages(example, thinking=thinking, field=field)
+    images = vision is not None and bool(example.images)
+    msgs, tools = model_messages(example, thinking=thinking, field=field, images=images)
     text, spans = assistant_spans(renderer(tok, thinking=thinking), msgs, tools)
     enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
     ids: list[int] = enc["input_ids"]
@@ -145,7 +157,10 @@ def tokenize(example: SFTExample, tok: PreTrainedTokenizerBase, *, thinking: boo
     for k, (a, b) in enumerate(enc["offset_mapping"]):
         if any(s <= a and b <= e and b > a for s, e in spans):
             labels[k] = ids[k]
-    return Tokenized(ids, labels)
+    if vision is None or not images:
+        return Tokenized(ids, labels)
+    ids, labels = vision.expand(ids, labels, example.images)
+    return Tokenized(ids, labels, tuple(example.images))
 
 
 def causal_lm(model: Any) -> Any:
@@ -172,14 +187,25 @@ def _chunk_ce(
     return torch.nn.functional.cross_entropy(logits, targets, reduction="sum")
 
 
-def assistant_loss(model: Any, input_ids: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+def assistant_loss(
+    model: Any,
+    input_ids: torch.Tensor,
+    labels: torch.Tensor,
+    images: dict[str, torch.Tensor] | None = None,
+) -> torch.Tensor:
     """Mean next-token cross-entropy over labeled positions, applying the LM head only
     there, LOSS_CHUNK positions at a time (recomputed in backward). Equal to the usual
-    causal LM loss, without full-sequence logits."""
+    causal LM loss, without full-sequence logits. `images`: the pixel inputs of the
+    thumbnails whose tokens `input_ids` holds (Vision.inputs)."""
     from torch.utils.checkpoint import checkpoint
 
+    from .vision import mm_token_types
+
     lm = causal_lm(model)
-    hidden = lm.model(input_ids=input_ids).last_hidden_state  # (B, T, H)
+    kw: dict[str, Any] = {}
+    if images:
+        kw = {**images, "mm_token_type_ids": mm_token_types(input_ids, lm.config.image_token_id)}
+    hidden = lm.model(input_ids=input_ids, **kw).last_hidden_state  # (B, T, H)
     targets = labels[:, 1:]
     keep = targets != IGNORE
     h, y = hidden[:, :-1][keep], targets[keep]  # (N, H), (N,): N = labeled tokens

@@ -2,6 +2,8 @@
 where the train group isn't installed (CI); the tokenizer test also needs the small
 model's tokenizer in the data root's cache."""
 
+import math
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -10,7 +12,9 @@ transformers = pytest.importorskip("transformers")
 from filesense_rl.env.agent import Answer, ToolCall  # noqa: E402
 from filesense_rl.render.chat import episode_example  # noqa: E402
 from filesense_rl.schema import StepResult  # noqa: E402
+from tests import vision as tv  # noqa: E402
 from train import model as tm  # noqa: E402
+from train.vision import Vision, mm_token_types  # noqa: E402
 
 
 def tiny_model():
@@ -66,7 +70,7 @@ def test_tokenized_labels_are_the_assistant_turns() -> None:
     assert "TASK" not in "".join(runs)
 
 
-def tiny_gemma():
+def tiny_gemma(**kw):
     """A tiny random Gemma 4 (multimodal class, soft-capped logits like the real one)."""
     tc = transformers.Gemma4TextConfig(
         vocab_size=97, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
@@ -76,11 +80,12 @@ def tiny_gemma():
         final_logit_softcapping=30.0,
     )  # fmt: skip
     vc = transformers.Gemma4VisionConfig(
-        hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2
-    )
+        hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2,
+        num_key_value_heads=2, head_dim=8,
+    )  # fmt: skip
     ac = transformers.Gemma4AudioConfig(hidden_size=16, num_hidden_layers=1, num_attention_heads=2)
     cfg = transformers.Gemma4Config(
-        text_config=tc.to_dict(), vision_config=vc.to_dict(), audio_config=ac.to_dict()
+        text_config=tc.to_dict(), vision_config=vc.to_dict(), audio_config=ac.to_dict(), **kw
     )
     torch.manual_seed(0)
     return transformers.Gemma4ForConditionalGeneration(cfg).eval()
@@ -116,3 +121,132 @@ def test_lora_goes_on_the_language_model_only() -> None:
     assert all(".language_model." in n for n in adapted), sorted(adapted)[:3]
     kinds = {n.rsplit(".", 1)[1] for n in adapted}
     assert kinds == {"q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"}
+
+
+def test_expand_puts_each_thumbnails_soft_tokens_between_markers(tmp_path) -> None:
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12", "RECEIPT\nCafe")
+    v = Vision(tv.processor(), image=5, boi=6, eoi=7, thumbs=store)
+    n = [v.soft_tokens(s) for s in shas]
+    assert all(0 < k <= tv.BUDGET for k in n)
+    I = tm.IGNORE  # noqa: E741
+    ids, labels = v.expand([1, 5, 2, 5, 3], [I, I, 2, I, 3], shas)
+    assert ids == [1, 6, *[5] * n[0], 7, 2, 6, *[5] * n[1], 7, 3]
+    assert labels == [I] * (n[0] + 3) + [2] + [I] * (n[1] + 2) + [3]
+    with pytest.raises(ValueError, match="placeholders"):
+        v.expand([1, 5], [I, I], shas)
+    with pytest.raises(ValueError, match="assistant turn"):
+        v.expand([1, 5], [I, 5], shas[:1])
+
+
+@pytest.fixture(scope="module")
+def gemma_tok():
+    try:
+        return tm.load_tokenizer(tv.GEMMA)
+    except OSError:
+        pytest.skip("Gemma's tokenizer isn't cached")
+
+
+def test_gemma_tokens_for_thumbnails(gemma_tok, tmp_path) -> None:
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12", "RECEIPT\nCafe")
+    v = tv.vision(gemma_tok, store)
+    ex = tv.image_episode(shas)
+    t = tm.tokenize(ex, gemma_tok, thinking=True, vision=v)
+    text = tm.tokenize(ex, gemma_tok, thinking=True)
+    assert t.images == tuple(shas)
+    assert text.images == ()
+    assert v.image not in text.input_ids
+    n = [v.soft_tokens(s) for s in shas]
+    assert t.input_ids.count(v.image) == sum(n)
+    starts = [i for i, x in enumerate(t.input_ids) if x == v.boi]
+    assert len(starts) == 2 == t.input_ids.count(v.eoi)
+    for s, k in zip(starts, n, strict=True):
+        assert t.input_ids[s + 1 : s + k + 2] == [v.image] * k + [v.eoi]
+    # The images sit after their own tool results, and nothing about them is labeled.
+    decoded = gemma_tok.decode(t.input_ids)
+    assert decoded.index("NOTES") < decoded.index(gemma_tok.boi_token)
+    marks = {v.image, v.boi, v.eoi}
+    assert all(y == tm.IGNORE for x, y in zip(t.input_ids, t.labels, strict=True) if x in marks)
+    assert [y for y in t.labels if y != tm.IGNORE] == [y for y in text.labels if y != tm.IGNORE]
+
+
+def test_assistant_loss_with_a_thumbnail_matches_gemma(tmp_path, monkeypatch) -> None:
+    model = tiny_gemma(image_token_id=90, boi_token_id=91, eoi_token_id=92)
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12")
+    v = Vision(tv.processor(), image=90, boi=91, eoi=92, thumbs=store)
+    pre, post = torch.randint(3, 89, (20,)).tolist(), torch.randint(3, 89, (30,)).tolist()
+    ids_, labels_ = v.expand([*pre, 90, *post], [tm.IGNORE] * 21 + post, shas)
+    ids, labels = torch.tensor([ids_]), torch.tensor([labels_])
+    images = v.inputs(shas)
+    with torch.no_grad():
+        want = model(input_ids=ids, labels=labels, mm_token_type_ids=mm_token_types(ids, 90),
+                     **images).loss  # fmt: skip
+        blind = tm.assistant_loss(model, ids, labels)  # the image tokens, without the image
+    monkeypatch.setattr(tm, "LOSS_CHUNK", 7)
+    got = tm.assistant_loss(model, ids, labels, images)
+    assert torch.allclose(got, want, atol=1e-5)
+    assert not torch.allclose(got, blind, atol=1e-5)
+    got.backward()
+    assert model.lm_head.weight.grad is not None
+
+
+def test_expansion_matches_gemmas_processor(gemma_tok, tmp_path) -> None:
+    """Our placeholder expansion against Gemma's own (Gemma4Processor.replace_image_token,
+    called without building the processor, which needs torchvision for video), with the
+    real image processor at its real budget."""
+    import io
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from PIL import Image
+    from transformers import AutoImageProcessor
+    from transformers.models.gemma4 import Gemma4Processor
+
+    ip = AutoImageProcessor.from_pretrained(tv.GEMMA, cache_dir=tm.HF_CACHE)
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12")
+    buf = io.BytesIO()
+    Image.new("RGB", (448, 300), (200, 120, 40)).save(buf, format="JPEG")  # a photo's shape
+    shas.append(store.put(buf.getvalue()))
+    v = tv.vision(gemma_tok, store)
+    v.processor = ip
+    tokens = SimpleNamespace(boi_token=gemma_tok.boi_token, eoi_token=gemma_tok.eoi_token,
+                             image_token=gemma_tok.image_token)  # fmt: skip
+    for sha in shas:
+        out = ip(images=[v.picture(sha)], return_tensors="pt")
+        theirs = Gemma4Processor.replace_image_token(cast(Any, tokens), out, 0)
+        want = gemma_tok(theirs, add_special_tokens=False).input_ids
+        ours, _ = v.expand([v.image], [tm.IGNORE], [sha])
+        assert ours == want
+        assert 250 <= v.soft_tokens(sha) <= 280
+
+
+def test_sft_loop_trains_on_thumbnails_with_the_vision_tower_frozen(tmp_path) -> None:
+    peft = pytest.importorskip("peft")
+    from train.dist import Dist
+    from train.sft import train_loop
+
+    base = tiny_gemma(image_token_id=90, boi_token_id=91, eoi_token_id=92)
+    cfg = peft.LoraConfig(r=4, lora_alpha=8, target_modules=tm.lora_targets(base),
+                          init_lora_weights=False)  # fmt: skip
+    model = peft.get_peft_model(base, cfg)
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12", "RECEIPT\nCafe")
+    v = Vision(tv.processor(), image=90, boi=91, eoi=92, thumbs=store)
+    data = []
+    for k, images in enumerate([shas[:1], [], shas]):
+        ids = torch.randint(3, 89, (24 + k,)).tolist()
+        ids[4 : 4 + len(images)] = [90] * len(images)
+        ids_, labels = v.expand(ids, [tm.IGNORE] * 12 + ids[12:], images)
+        data.append(tm.Tokenized(ids_, labels, tuple(images)))
+    lora = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
+    tower = {n: p.detach().clone() for n, p in model.named_parameters() if "vision" in n}
+    assert lora
+    assert tower
+    assert not any("vision" in n for n in lora)
+    losses = train_loop(model, data, Dist(cuda=False), steps=2, grad_accum=3, lr=1e-2,
+                        warmup=1, seed=0, log_every=2, vision=v)  # fmt: skip
+    assert all(math.isfinite(x) for x in losses)
+    after = dict(model.named_parameters())
+    assert any(not torch.equal(after[n], w) for n, w in lora.items())
+    assert all(torch.equal(after[n], w) and after[n].grad is None for n, w in tower.items())
+    with pytest.raises(ValueError, match="no vision model"):
+        train_loop(model, data[:1], Dist(cuda=False), steps=1, grad_accum=1, lr=1e-2,
+                   warmup=1, seed=0, log_every=1)  # fmt: skip
