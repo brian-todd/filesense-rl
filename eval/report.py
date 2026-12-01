@@ -8,9 +8,9 @@ Run from the repository root (needs `uv sync --group train`, a GPU, and Docker):
 One-shot tasks (A-F) get one greedy reply, run once in the sandbox; tool episodes (G-M)
 run turn by turn through the environment, each reply parsed into a tool call or the
 answer. The report gives, per task set (in-distribution, held-out naming style ...), the
-mean task score ("accuracy") and reward per family, and for tool episodes the task
-score by how many files were peeked. Peeks show text (thumbnails need a vision model).
-Results go to --out as results.jsonl and report.md.
+mean task score ("accuracy"), what doing nothing would score, and reward per family,
+and for tool episodes the task score by how many files were peeked. Peeks show text
+(thumbnails need a vision model). Results go to --out as results.jsonl and report.md.
 
 On several GPUs, start it with torchrun (one process per GPU, --out required): the
 processes take tasks from a shared queue, and the first writes the merged report.
@@ -32,6 +32,8 @@ from filesense_rl.env.episode import run_many
 from filesense_rl.env.image import ensure_image
 from filesense_rl.render.chat import tools_for
 from filesense_rl.render.prompt import episode_messages, one_shot_messages
+from filesense_rl.rewards.verify import score as verify_score
+from filesense_rl.rewards.verify import untouched
 from filesense_rl.tasks.build import EPISODES, TaskRecord
 from filesense_rl.tasks.store import load_task_set
 from train.dist import Dist, Queue, require_out, setup, teardown
@@ -124,6 +126,9 @@ def _row(task_dir: Path, r, score, *, peeks: int, steps: int) -> dict:
         "family": r.task.family,
         "ambiguous": r.key.ambiguous,
         "task_score": score.task_score,
+        # What leaving the tree untouched scores: M's composite starts well above 0, so
+        # accuracy alone can't show whether a model did anything.
+        "do_nothing": verify_score(r.spec, r.key, untouched(r.spec)).task_score,
         "reward": score.reward,
         "hard_fail": score.hard_fail,
         "side_effects": score.side_effects,
@@ -139,9 +144,10 @@ def _mean(xs: list[float]) -> float:
 
 def _line(name: str, xs: list[dict]) -> str:
     acc = _mean([x["task_score"] for x in xs])
+    noop = _mean([x.get("do_nothing", float("nan")) for x in xs])
     reward = _mean([x["reward"] for x in xs])
     fails = sum(bool(x["hard_fail"]) for x in xs)
-    return f"| {name} | {len(xs)} | {acc:.3f} | {reward:.3f} | {fails} |"
+    return f"| {name} | {len(xs)} | {acc:.3f} | {noop:.3f} | {reward:.3f} | {fails} |"
 
 
 def report(rows: list[dict], title: str) -> str:
@@ -151,8 +157,8 @@ def report(rows: list[dict], title: str) -> str:
         lines += [
             f"## {name} ({len(mine)} tasks)",
             "",
-            "| family | tasks | accuracy | reward | hard fails |",
-            "| --- | ---: | ---: | ---: | ---: |",
+            "| family | tasks | accuracy | do nothing | reward | hard fails |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
         ]
         by: dict[str, list[dict]] = defaultdict(list)
         for r in mine:
