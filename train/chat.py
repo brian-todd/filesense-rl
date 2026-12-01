@@ -24,7 +24,7 @@ from collections.abc import Callable
 from typing import Any
 
 from filesense_rl.env.agent import Answer, ToolCall
-from filesense_rl.render.chat import result_text
+from filesense_rl.render.chat import OUT_OF_CALLS, result_text
 from filesense_rl.schema import Message, SFTExample, StepResult
 
 Render = Callable[[list[dict[str, Any]], list[dict[str, Any]] | None, bool], str]
@@ -166,14 +166,18 @@ def history(
     thinking: bool,
     field: bool,
     images: bool = False,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """An episode so far in chat-template form: the prompt, then each call and its result,
     rendered as in training (with `images`, a thumbnail's result as text and image parts;
-    its SHA-256 is the step's `image`)."""
+    its SHA-256 is the step's `image`). Once the episode has made `limit` calls, the last
+    result says so (OUT_OF_CALLS): the next turn must answer."""
     out: list[dict[str, Any]] = [dict(m) for m in prompt]
-    for action, step in zip(actions, steps, strict=True):
+    for k, (action, step) in enumerate(zip(actions, steps, strict=True)):
         out.append(assistant_turn("", action.why, action, thinking=thinking, field=field))
         text = result_text(step)
+        if limit is not None and k + 1 == len(steps) >= limit:
+            text = (text if text.endswith("\n") else text + "\n") + OUT_OF_CALLS
         if images and step.image is not None:
             out.append({"role": "tool", "content": [{"type": "text", "text": text},
                                                     {"type": "image"}]})  # fmt: skip

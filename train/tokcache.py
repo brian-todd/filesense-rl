@@ -31,7 +31,7 @@ from .dist import Dist
 from .model import HF_CACHE, IGNORE, Tokenized, chat_template, load_tokenizer, tokenize
 from .vision import Vision
 
-VERSION = 2
+VERSION = 3
 CACHE = HF_CACHE.parent / "tokenized"
 WAIT_SECONDS = 3 * 3600  # other processes wait this long for the first to tokenize
 

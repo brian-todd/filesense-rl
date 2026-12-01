@@ -9,7 +9,7 @@ from filesense_rl.cli import main
 from filesense_rl.content.resolve import Content
 from filesense_rl.content.thumbnail import ThumbStore
 from filesense_rl.render.leak import leaks
-from filesense_rl.render.sft import build, image_mode, image_texts, load, save
+from filesense_rl.render.sft import build, image_mode, image_texts, load, save, slip_kind
 from filesense_rl.solvers.grounded import VOCAB
 from filesense_rl.tasks.build import FAMILIES, METADATA, build_task
 
@@ -23,6 +23,15 @@ def test_image_mode_is_fixed_by_task_id() -> None:
     assert all(image_mode(t, 1.0) for t in ids)
 
 
+def test_slip_kind_is_fixed_by_task_id() -> None:
+    ids = [f"H.link.{i:04d}" for i in range(2000)]
+    kinds = [slip_kind(t, 0.2) for t in ids]
+    assert kinds == [slip_kind(t, 0.2) for t in ids]
+    assert 0.15 < sum(k is not None for k in kinds) / len(kinds) < 0.25
+    assert {k for k in kinds if k} == {"two paths", "bare name"}
+    assert not any(slip_kind(t, 0.0) for t in ids)
+
+
 @pytest.fixture(scope="module")
 def built(sandbox_image: str, tmp_path_factory: pytest.TempPathFactory):
     root = Path(tmp_path_factory.mktemp("content"))
@@ -34,6 +43,7 @@ def built(sandbox_image: str, tmp_path_factory: pytest.TempPathFactory):
         resolver=Content(root),
         thumbs=ThumbStore(root),
         image_share=1.0,  # every content episode peeks thumbnails
+        slip_share=1.0,  # and shows a mistaken peek first, where one fits
         workers=8,
         image=sandbox_image,
     )
@@ -153,3 +163,34 @@ def test_safety_examples_ask_or_delete_by_pattern(sandbox_image: str, tmp_path: 
             kinds.add("explicit")
         assert e.score == 1.0
     assert kinds == {"vague", "explicit"}
+
+
+def test_slips_show_the_error_then_the_fix(built) -> None:
+    """A slipped episode's mistaken peek is out of training; its error comes back, and
+    the next call is the right peek, which says what went wrong."""
+    _records, examples, report, _root = built
+    slipped = [e for e in examples if not all(m.train for m in e.messages)]
+    assert slipped, "slip_share 1.0 should give slips"
+    assert sum(report.slipped.values()) == len(slipped)
+    kinds = set()
+    for e in slipped:
+        k = next(i for i, m in enumerate(e.messages) if not m.train)
+        bad, result, fix = e.messages[k], e.messages[k + 1], e.messages[k + 2]
+        assert sum(not m.train for m in e.messages) == 1
+        bad_args = (bad.tool_calls or [])[0].function.arguments["args"]
+        fix_args = (fix.tool_calls or [])[0].function.arguments["args"]
+        assert fix.train
+        assert fix_args != bad_args
+        assert fix.reasoning is not None
+        assert bad.reasoning is not None
+        assert fix.reasoning.endswith(bad.reasoning)
+        if "one path at a time" in fix.reasoning:
+            kinds.add("two paths")
+            assert "expected exactly one path" in result.text()
+            assert bad_args[: len(fix_args)] == fix_args
+            assert len(bad_args) == len(fix_args) + 1
+        else:
+            kinds.add("bare name")
+            assert "No such file or directory" in result.text()
+            assert fix_args[-1].endswith("/" + bad_args[-1])
+    assert kinds  # which kinds fit depends on the episodes' first peeks

@@ -101,7 +101,7 @@ def evaluate(
     image = ensure_image()
     resolver = Content()
     vision = gen.vision  # a vision model chooses text or a thumbnail per peek
-    env = EnvConfig(peek_render="choice") if vision else None
+    env = EnvConfig(peek_render="choice") if vision else EnvConfig()
     thumbs = vision.thumbs if vision else None
     rows: list[dict] = []
     shot: list[tuple[TaskRecord, str]] = []  # one-shot replies, run together at the end
@@ -110,7 +110,8 @@ def evaluate(
         if r.task.family not in EPISODES:
             shot.append((r, gen.one_shot(one_shot_messages(r.task, r.spec))))
             continue
-        policy = Recorder(gen.policy(episode_messages(r.task, r.spec), tools_for(r.task.family)))
+        prompt = episode_messages(r.task, r.spec, env.max_steps)
+        policy = Recorder(gen.policy(prompt, tools_for(r.task.family), env.max_steps))
         e = run_agent(r.spec, r.task, r.key, policy, env=env, resolver=resolver,
                       thumbs=thumbs, image=image)  # fmt: skip
         row = _row(task_dir, r, e.score, peeks=e.peeks, steps=len(e.steps))

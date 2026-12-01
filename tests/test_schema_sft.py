@@ -103,3 +103,14 @@ def test_images_match_parts() -> None:
         make(episode(image=True))
     with pytest.raises(ValidationError, match="0 image parts but 1 images"):
         make(episode(), ["ab" * 32])
+
+
+def test_only_an_assistant_tool_call_can_be_left_out_of_training() -> None:
+    msgs = episode()
+    msgs[2] = msgs[2].model_copy(update={"train": False})
+    Message.model_validate(msgs[2].model_dump())  # a mistaken call: fine
+    assert not make(msgs).messages[2].train
+    with pytest.raises(ValidationError, match="left out of training"):
+        Message.model_validate({**msgs[4].model_dump(), "train": False})  # the answer
+    with pytest.raises(ValidationError, match="left out of training"):
+        Message.model_validate({**msgs[3].model_dump(), "train": False})  # a tool result

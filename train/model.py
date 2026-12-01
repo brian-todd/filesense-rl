@@ -19,7 +19,7 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenizerBase
 
 from filesense_rl.env.agent import Action, Answer, ToolCall
-from filesense_rl.schema import SFTExample, StepResult
+from filesense_rl.schema import EnvConfig, SFTExample, StepResult
 
 from .chat import (
     assistant_spans,
@@ -147,12 +147,15 @@ def tokenize(
     thinking: bool,
     vision: Vision | None = None,
 ) -> Tokenized:
-    """The example's tokens, labeled only inside assistant turns. With `vision`, its
-    thumbnails become image tokens (unlabeled); without, only their tool results' text."""
+    """The example's tokens, labeled only inside assistant turns it trains on (not a
+    demonstrated mistake: `train: false`). With `vision`, its thumbnails become image
+    tokens (unlabeled); without, only their tool results' text."""
     field = uses_reasoning_field(chat_template(tok))
     images = vision is not None and bool(example.images)
     msgs, tools = model_messages(example, thinking=thinking, field=field, images=images)
     text, spans = assistant_spans(renderer(tok, thinking=thinking), msgs, tools)
+    trained = [m.train for m in example.messages if m.role == "assistant"]
+    spans = [s for s, keep in zip(spans, trained, strict=True) if keep]
     enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
     ids: list[int] = enc["input_ids"]
     labels = [IGNORE] * len(ids)
@@ -271,16 +274,23 @@ class Generator:
         )
         return str(self.tok.decode(out[0, ids.shape[1] :], skip_special_tokens=False))
 
-    def policy(self, prompt: list[dict[str, str]], tools: Sequence[dict[str, Any]]):
+    def policy(
+        self,
+        prompt: list[dict[str, str]],
+        tools: Sequence[dict[str, Any]],
+        max_steps: int = EnvConfig().max_steps,
+    ):
         """A tool-episode policy: the prompt and the episode so far, rendered as in
-        training, then the model's next turn parsed into an action."""
+        training, then the model's next turn parsed into an action. After `max_steps`
+        calls (the environment's limit), the last result tells the model to answer."""
         actions: list[ToolCall] = []
 
         def act(steps: list[StepResult]) -> Action:
             del actions[len(steps) :]
             see = self.vision is not None
             msgs = history(prompt, actions, steps, thinking=self.thinking,
-                           field=self.reasoning_field, images=see)  # fmt: skip
+                           field=self.reasoning_field, images=see,
+                           limit=max_steps)  # fmt: skip
             shown = [s.image for s in steps if see and s.image is not None]
             action = parse_reply(self.reply(msgs, list(tools), shown))
             if isinstance(action, ToolCall):

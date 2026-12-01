@@ -70,6 +70,49 @@ def test_tokenized_labels_are_the_assistant_turns() -> None:
     assert "TASK" not in "".join(runs)
 
 
+def labeled_runs(t, tok) -> list[str]:
+    """The decoded runs of labeled (trained) tokens."""
+    runs, cur = [], []
+    for i, label in zip(t.input_ids, t.labels, strict=True):
+        if label != tm.IGNORE:
+            cur.append(i)
+        elif cur:
+            runs.append(tok.decode(cur))
+            cur = []
+    return [*runs, tok.decode(cur)] if cur else runs
+
+
+def slipped_example():
+    prompt = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "TASK"}]
+    actions = [ToolCall("peek", ["a.pdf", "b.pdf"], "Peek.", mistake=True),
+               ToolCall("peek", ["a.pdf"], "One at a time. Peek."),
+               Answer("invoice 1\n", "An invoice.")]  # fmt: skip
+    steps = [StepResult(index=0, tool="peek", argv=["a.pdf", "b.pdf"], stdout="",
+                        stderr="peek: expected exactly one path\n", exit_code=2),
+             StepResult(index=1, tool="peek", argv=["a.pdf"], stdout="INVOICE\n", stderr="",
+                        exit_code=0, peeked=True)]  # fmt: skip
+    return episode_example(
+        task_id="G.x", family="G", prompt=prompt, actions=actions, steps=steps, score=1.0
+    )
+
+
+@pytest.mark.parametrize("model", ["Qwen/Qwen2.5-0.5B-Instruct", tv.GEMMA])
+def test_a_mistaken_call_is_context_not_a_label(model: str) -> None:
+    """A demonstrated slip (train: false) stays in the tokens but out of the labels; the
+    fix and the answer are learned."""
+    try:
+        tok = tm.load_tokenizer(model)
+    except OSError:
+        pytest.skip(f"{model}'s tokenizer isn't cached")
+    t = tm.tokenize(slipped_example(), tok, thinking=True)
+    runs = labeled_runs(t, tok)
+    assert len(runs) == 2
+    assert "b.pdf" in tok.decode(t.input_ids)
+    assert "b.pdf" not in "".join(runs)
+    assert "One at a time." in runs[0]
+    assert "invoice 1" in runs[1]
+
+
 def tiny_gemma(vocab: int = 97, **kw):
     """A tiny random Gemma 4 (multimodal class, soft-capped logits like the real one)."""
     tc = transformers.Gemma4TextConfig(

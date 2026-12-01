@@ -6,7 +6,10 @@
 - **Tool episodes (G-M):** the evidence-backed policies (`solvers/grounded.py`), run in
   the sandbox with `peek_render: choice`. In a share of content episodes (G-L), fixed by
   the task id, the policy asks for thumbnails (`peek --image`), so tool results carry
-  them; the rest peek text.
+  them; the rest peek text. In another share, also fixed by the task id, the episode's
+  first peek is first made wrongly (`grounded.with_slip`): the error comes back, and the
+  next call fixes it. The mistaken turn is kept for context with `train: false`, so
+  training learns the recovery, not the mistake.
 
 An example is kept only if it doesn't hard-fail, its task score is at least
 MIN_TASK_SCORE, its episode reached an answer within the step limit, and the leak check
@@ -35,13 +38,14 @@ from filesense_rl.render.leak import leaks
 from filesense_rl.render.prompt import episode_messages, one_shot_messages
 from filesense_rl.render.response import script_response
 from filesense_rl.schema import EnvConfig, SFTExample, TreeSpec
-from filesense_rl.solvers.grounded import VOCAB, grounded_policy
+from filesense_rl.solvers.grounded import SLIPS, VOCAB, grounded_policy, with_slip
 from filesense_rl.solvers.oracle import oracle_response
 from filesense_rl.tasks.build import CONTENT, EPISODES, TaskRecord
 
 DEFAULT_ROOT = Path("/data/projects/filesense-rl/sft")
 MIN_TASK_SCORE = 0.7
 IMAGE_SHARE = 0.5  # of content episodes (G-L) whose peeks ask for thumbnails
+SLIP_SHARE = 0.2  # of tool episodes (G-M) that show a mistaken peek, then its fix
 
 
 @dataclass
@@ -49,6 +53,7 @@ class Report:
     tasks: Counter[str] = field(default_factory=Counter)
     kept: Counter[str] = field(default_factory=Counter)
     dropped: Counter[tuple[str, str]] = field(default_factory=Counter)  # (family, why)
+    slipped: Counter[str] = field(default_factory=Counter)  # kept, with a mistaken call
 
     def drop(self, family: str, why: str) -> None:
         self.dropped[(family, why)] += 1
@@ -58,13 +63,24 @@ class Report:
             "tasks": dict(sorted(self.tasks.items())),
             "kept": dict(sorted(self.kept.items())),
             "dropped": {f"{f} {why}": n for (f, why), n in sorted(self.dropped.items())},
+            "slipped": dict(sorted(self.slipped.items())),
         }
+
+
+def _hash32(tag: str, task_id: str) -> int:
+    return int(hashlib.sha256(f"{tag}:{task_id}".encode()).hexdigest()[:8], 16)
 
 
 def image_mode(task_id: str, share: float) -> bool:
     """Whether a content task's episode peeks in image mode (fixed by its id)."""
-    h = int(hashlib.sha256(f"image:{task_id}".encode()).hexdigest()[:8], 16)
-    return h < share * 0x1_0000_0000
+    return _hash32("image", task_id) < share * 0x1_0000_0000
+
+
+def slip_kind(task_id: str, share: float) -> str | None:
+    """The kind of slip (one of grounded.SLIPS) a task's episode shows, if any (fixed by
+    its id)."""
+    h = _hash32("slip", task_id)
+    return SLIPS[h % len(SLIPS)] if h < share * 0x1_0000_0000 else None
 
 
 def image_texts(example: SFTExample, spec: TreeSpec, resolver: Resolver) -> dict[int, str]:
@@ -78,7 +94,7 @@ def image_texts(example: SFTExample, spec: TreeSpec, resolver: Resolver) -> dict
             continue
         call = example.messages[i - 1].tool_calls or []
         args = call[0].function.arguments["args"] if call else []
-        f = by_path.get(args[0]) if args else None
+        f = by_path.get(args[-1]) if args else None  # after --image
         text = peek_shows(resolver, spec, f, True) if f is not None else None
         if text:
             out[i] = text
@@ -140,6 +156,7 @@ def _episodes(
     resolver: Resolver,
     thumbs: ThumbStore | None,
     image_share: float,
+    slip_share: float,
 ) -> list[Result]:
     out: list[Result] = []
     batch: list[tuple[int, TaskRecord, Recorder]] = []
@@ -151,6 +168,8 @@ def _episodes(
         if policy is None:
             out.append((i, r, None, "no evidence"))
             continue
+        if (kind := slip_kind(r.task.id, slip_share)) is not None:
+            policy = with_slip(policy, r, kind)
         batch.append((i, r, Recorder(policy)))
     # The model chooses: a peek shows text unless it asks for a thumbnail.
     env = EnvConfig(peek_render="choice" if thumbs is not None else "text")
@@ -188,6 +207,7 @@ def build(
     resolver: Resolver,
     thumbs: ThumbStore | None = None,
     image_share: float = IMAGE_SHARE,
+    slip_share: float = SLIP_SHARE,
     workers: int = 8,
     image: str | None = None,
 ) -> tuple[list[SFTExample], Report]:
@@ -205,6 +225,7 @@ def build(
             resolver=resolver,
             thumbs=thumbs,
             image_share=image_share,
+            slip_share=slip_share,
         )
     results.sort(key=lambda t: t[0])
     seen: set[str] = set()
@@ -220,6 +241,8 @@ def build(
             seen.add(ex.id)
             examples.append(ex)
             report.kept[fam] += 1
+            if not all(m.train for m in ex.messages):
+                report.slipped[fam] += 1
     return examples, report
 
 

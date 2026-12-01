@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from filesense_rl.env.agent import Answer, ToolCall
-from filesense_rl.render.chat import episode_example
+from filesense_rl.render.chat import OUT_OF_CALLS, episode_example
 from filesense_rl.schema import StepResult
 from train.chat import (
     THINK_CLOSE,
@@ -174,3 +174,14 @@ def test_thumbnails_become_image_parts_only_for_a_vision_model() -> None:
     assert text_only[3] == {"role": "tool", "content": "(no output)"}
     assert with_images[:3] == text_only[:3]
     assert with_images[4:] == text_only[4:]
+
+
+def test_history_says_when_the_calls_run_out() -> None:
+    """At the step limit, the last result tells the model to answer; before it, nothing."""
+    _ex, actions, steps = episode()
+    calls = actions[:1]
+    at_limit = history(PROMPT, calls, steps, thinking=True, field=True, limit=1)
+    assert at_limit[-1]["content"] == "INVOICE\n" + OUT_OF_CALLS
+    before = history(PROMPT, calls, steps, thinking=True, field=True, limit=2)
+    assert before == history(PROMPT, calls, steps, thinking=True, field=True)
+    assert before[-1]["content"] == "INVOICE\n"

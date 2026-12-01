@@ -33,6 +33,7 @@ class ToolCall:
     tool: str
     args: list[str]
     why: str | None = None  # the rationale an SFT trajectory shows (not run)
+    mistake: bool = False  # a demonstrated slip: shown in SFT, left out of the loss
 
 
 @dataclass(frozen=True)

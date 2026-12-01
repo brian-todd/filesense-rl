@@ -228,6 +228,7 @@ def _cmd_sft_build(args: argparse.Namespace) -> int:
         resolver=Content(args.content_root),
         thumbs=thumbs,
         image_share=args.image_share,
+        slip_share=args.slip_share,
         workers=args.workers,
         image=ensure_image(),
     )
@@ -239,6 +240,7 @@ def _cmd_sft_build(args: argparse.Namespace) -> int:
         "split": args.split,
         "naming_styles": list(styles),
         "image_share": args.image_share,
+        "slip_share": args.slip_share,
         "min_task_score": MIN_TASK_SCORE,
         "thumbs": str(thumbs.root),
         "code": code_version(),  # what built it (a check flags data older than the code)
@@ -367,7 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
             f.set_defaults(func=_cmd_content_fetch)
         elif name == "sft":
             from filesense_rl.content.thumbnail import DEFAULT_CACHE
-            from filesense_rl.render.sft import IMAGE_SHARE
+            from filesense_rl.render.sft import IMAGE_SHARE, SLIP_SHARE
 
             help_text = "Build SFT datasets: oracle trajectories that pass the verifiers."
             p = sub.add_parser(name, help=help_text, description=help_text)
@@ -390,6 +392,13 @@ def build_parser() -> argparse.ArgumentParser:
                 type=float,
                 default=IMAGE_SHARE,
                 help=f"share of content episodes that peek thumbnails (default {IMAGE_SHARE})",
+            )
+            b.add_argument(
+                "--slip-share",
+                type=float,
+                default=SLIP_SHARE,
+                help="share of tool episodes that show a mistaken peek, then its fix "
+                f"(default {SLIP_SHARE})",
             )
             b.add_argument(
                 "--content-root",

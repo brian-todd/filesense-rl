@@ -5,7 +5,8 @@ holds `tool_calls` (arguments as an object) and an optional `reasoning`, which G
 renders in its thinking channel before the calls; each call's result is a `tool` message
 naming its `tool_call_id`. Content is always a list of parts, so every row has the same
 shape in an Arrow table; an image part stands for the next entry of `images` (thumbnail
-SHA-256s in the content cache's ThumbStore).
+SHA-256s in the content cache's ThumbStore). An assistant turn with `train: false` is a
+mistaken tool call kept for context (its error, then the fix, are what's learned).
 
 `id` hashes the messages, tools, and images, so two identical trajectories share an id
 and deduplicate.
@@ -50,11 +51,16 @@ class Message(SpecModel):
     reasoning: str | None = None  # assistant only: the step's rationale
     tool_calls: list[MessageToolCall] | None = None  # assistant only
     tool_call_id: str | None = None  # tool only
+    # assistant only: False for a turn shown in context but left out of the loss (a
+    # demonstrated mistaken tool call, which the next turn fixes)
+    train: bool = True
 
     @model_validator(mode="after")
     def _fields_fit_role(self) -> Self:
         if self.role != "assistant" and (self.reasoning is not None or self.tool_calls):
             raise ValueError(f"a {self.role} message has no reasoning or tool calls")
+        if not self.train and (self.role != "assistant" or not self.tool_calls):
+            raise ValueError("only an assistant's tool call can be left out of training")
         if (self.role == "tool") != (self.tool_call_id is not None):
             raise ValueError("tool messages, and only they, name a tool_call_id")
         if self.role == "assistant" and not self.content and not self.tool_calls:

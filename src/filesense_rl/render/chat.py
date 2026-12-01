@@ -34,6 +34,8 @@ TOOL_HELP = {
 }
 
 NO_OUTPUT = "(no output)"
+# After the last tool call a step limit allows (at eval: the model's turn must answer).
+OUT_OF_CALLS = "[That was your last tool call. Answer now, with no tool call.]\n"
 
 
 def tool_def(name: str) -> dict[str, Any]:
@@ -107,9 +109,10 @@ def trajectory_messages(
         call = {"id": cid, "function": {"name": action.tool, "arguments": {"args": action.args}}}
         msgs.append(
             Message.model_validate(
-                {"role": "assistant", "reasoning": action.why, "tool_calls": [call]}
+                {"role": "assistant", "reasoning": action.why, "tool_calls": [call],
+                 "train": not action.mistake}
             )
-        )
+        )  # fmt: skip
         content = _text(result_text(step))
         if step.image is not None:
             content.append(ContentPart(type="image"))

@@ -11,7 +11,16 @@ from filesense_rl.render.chat import episode_example
 from filesense_rl.render.leak import leaks
 from filesense_rl.render.prompt import episode_messages
 from filesense_rl.schema import EnvConfig, GroupingPayload, StepResult
-from filesense_rl.solvers.grounded import VOCAB, _a, _probs, grounded_policy, staged
+from filesense_rl.solvers.grounded import (
+    FIX_BARE_NAME,
+    FIX_TWO_PATHS,
+    VOCAB,
+    _a,
+    _probs,
+    grounded_policy,
+    staged,
+    with_slip,
+)
 from filesense_rl.tasks.build import EPISODES, TaskRecord, build_task
 from filesense_rl.tasks.evidence import READ_BUDGET, link
 
@@ -219,3 +228,58 @@ def test_image_mode_ties_nothing_by_photo_text(tmp_path: Path) -> None:
                                     stdout="", stderr="", exit_code=0, peeked=True))  # fmt: skip
             action = policy(steps)
     assert peeked > 0
+
+
+def _slip_episode(kind: str, image: bool) -> tuple[list[ToolCall], list[list[str]]]:
+    """A fake policy (ls a folder, peek a file in it, answer) wrapped in a slip: the
+    actions it takes, and the tools each of the policy's calls saw beforehand."""
+    r = build_task(808, 6, "G", "life-small")
+    folders: dict[str, list[str]] = {}
+    for f in r.spec.files:
+        if "/" in f.path:
+            folders.setdefault(f.path.rsplit("/", 1)[0], []).append(f.path)
+    folder, paths = next((d, ps) for d, ps in sorted(folders.items()) if len(ps) > 1)
+    target = paths[0]
+    listing = "".join(p.rsplit("/", 1)[1] + "\n" for p in paths)
+    seen: list[list[str]] = []
+    flag = ["--image"] if image else []
+
+    def policy(steps: list[StepResult]):
+        seen.append([s.tool for s in steps])
+        if not steps:
+            return ToolCall("ls", [folder], "Look.")
+        if len(steps) == 1:
+            return ToolCall("peek", [*flag, target], "Peek it.")
+        return Answer("x\n", "Done.")
+
+    act = with_slip(policy, r, kind)
+    actions, steps = [], []
+    while not isinstance(a := act(steps), Answer):
+        actions.append(a)
+        out = listing if a.tool == "ls" else ""
+        steps.append(StepResult(index=len(steps), tool=a.tool, argv=a.args, stdout=out,
+                                stderr="", exit_code=0))  # fmt: skip
+    return actions, seen
+
+
+@pytest.mark.parametrize("image", [False, True])
+@pytest.mark.parametrize("kind", ["two paths", "bare name"])
+def test_with_slip_makes_the_first_peek_wrongly_then_right(kind: str, image: bool) -> None:
+    actions, seen = _slip_episode(kind, image)
+    ls, bad, fix = actions
+    assert ls.tool == "ls"
+    assert not ls.mistake
+    assert bad.mistake
+    assert not fix.mistake
+    assert fix.args == ([*(["--image"] if image else []), fix.args[-1]])
+    assert bad.args[: len(fix.args) - 1] == fix.args[:-1]  # the flag stays
+    if kind == "two paths":
+        assert bad.args[:-1] == fix.args
+        assert bad.args[-1] != fix.args[-1]
+        assert fix.why == f"{FIX_TWO_PATHS} Peek it."
+    else:
+        assert fix.args[-1].endswith("/" + bad.args[-1])
+        assert fix.why == f"{FIX_BARE_NAME} Peek it."
+    assert bad.why == "Peek it."
+    # The policy never saw the slip's step.
+    assert seen == [[], ["ls"], ["ls", "peek"]]

@@ -23,6 +23,10 @@ at, but they claim only what the episode shows:
   event's month otherwise; a file gets its title back only if its peek showed the title.
   M always peeks text.
 
+`with_slip` adds one realistic mistake to an episode, for SFT to show recovering from
+one: its first peek is first made wrongly (two paths at once, or a file's name without
+its folder), the environment's error comes back, and the next call is the right peek.
+
 Peeks stay within the read budget (cheapest evidence first). Each step carries a short
 templated rationale (`ToolCall.why`); `VOCAB` holds the templates' own words for the
 leak check. `grounded_policy` returns None when the key can't be reached with evidence
@@ -37,6 +41,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
+from typing import Any
 
 from filesense_rl.content.resolve import Resolver, peek_shows
 from filesense_rl.env.agent import Action, Answer, Policy, ToolCall
@@ -52,6 +57,7 @@ from filesense_rl.schema import (
     GroupingPayload,
     ProbabilitiesPayload,
     StepResult,
+    TreeSpec,
 )
 from filesense_rl.solvers.heuristic import PERSONAL, files_in, guess_type, mentioned
 from filesense_rl.solvers.oracle import oracle_answer
@@ -103,12 +109,17 @@ MAKE_FOLDERS = "I'll make a folder for each group of related files."
 GATHER = "These files belong together in {folder}."
 RETITLE = "I'll name {name} after what it contains."
 ORGANIZED = "Everything that belongs together now shares a folder, and the rest stays put."
+# A demonstrated slip's fix (`with_slip`): the rationale of the corrected call, before
+# the call's own.
+FIX_TWO_PATHS = "peek takes one path at a time, so one file per call."
+FIX_BARE_NAME = "No such file: paths start from the home folder, so it needs its folder too."
 
 VOCAB: tuple[str, ...] = (
     NAME_SAYS, PEEK_TYPE, CONTENT_SAYS, PEEK_TIE, TIED, PEEK_NEWEST, PEEK_NEXT, FINISHED,
     PEEK_PERSONAL, PERSONAL_FILES, NAME_MATCHES, SEARCH, PEEK_FOUND, PEEK_FOUND_ANY, PEEK_MATCHES,
     PEEK_SEARCH_NEXT, FOUND,
     PEEK_WHAT, FOLDER_IS, PEEK_EVENT, PEEK_TITLE, MAKE_FOLDERS, GATHER, RETITLE, ORGANIZED,
+    FIX_TWO_PATHS, FIX_BARE_NAME,
     *CATEGORY.values(), "Other", "done", "the home folder",
     "find . -ipath",  # K's search command (its arguments count as said)
     "--image",  # a peek that asks for a thumbnail
@@ -453,6 +464,59 @@ def _asking_for_thumbnails(policy: Policy) -> Policy:
         if isinstance(a, ToolCall) and a.tool == "peek":
             return ToolCall("peek", [IMAGE_FLAG, *a.args], a.why)
         return a
+
+    return act
+
+
+SLIPS = ("two paths", "bare name")
+
+
+def _slip(call: ToolCall, kind: str, spec: TreeSpec, seen: str) -> ToolCall | None:
+    """`call` (a peek) made wrongly, or None if this kind of slip doesn't fit it. A second
+    path is a file in the same folder whose name the episode has shown (`seen`); a bare
+    name must name nothing at the top of the home folder, so it fails as missing."""
+    flag = call.args[:1] if call.args[:1] == [IMAGE_FLAG] else []
+    path = call.args[len(flag)]
+    folder, name = posixpath.split(path)
+    if kind == "two paths":
+        others = [f.path for f in spec.files if f.path != path
+                  and posixpath.dirname(f.path) == folder
+                  and posixpath.basename(f.path) in seen]  # fmt: skip
+        if not others:
+            return None
+        args = [*flag, path, others[0]]
+    else:
+        taken = any(f.path == name or f.path.startswith(name + "/") for f in spec.files)
+        if not folder or taken:
+            return None
+        args = [*flag, name]
+    return ToolCall("peek", args, call.why, mistake=True)
+
+
+def with_slip(policy: Policy, r: TaskRecord, kind: str) -> Policy:
+    """`policy` (task `r`'s) with its first peek made wrongly first (`kind`: one of
+    SLIPS), then made right, its rationale saying what went wrong. `policy` never sees
+    the slip's step. If the slip doesn't fit the episode's first peek, nothing changes."""
+    state: dict[str, Any] = {"at": None, "fix": None, "tried": False}
+    prompt = "\n".join(m["content"] for m in episode_messages(r.task, r.spec))
+
+    def act(steps: list[StepResult]) -> Action:
+        at = state["at"]
+        if state["fix"] is not None:
+            fix, state["fix"] = state["fix"], None
+            return fix
+        a = policy(steps if at is None else steps[:at] + steps[at + 1 :])
+        if state["tried"] or not (isinstance(a, ToolCall) and a.tool == "peek" and a.args):
+            return a
+        state["tried"] = True
+        seen = "\n".join([prompt, *(s.stdout for s in steps)])
+        bad = _slip(a, kind, r.spec, seen)
+        if bad is None:
+            return a
+        fix = FIX_TWO_PATHS if kind == "two paths" else FIX_BARE_NAME
+        state["at"] = len(steps)
+        state["fix"] = ToolCall(a.tool, a.args, f"{fix} {a.why}" if a.why else fix)
+        return bad
 
     return act
 
