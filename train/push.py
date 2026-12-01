@@ -131,7 +131,7 @@ answer can be scored exactly. No real files or personal data were used.
 
 Training data: FileSense's generator (synthetic trees and tasks), with reference
 answers from oracle solvers. One file-naming style (kebab-case) was held out of training
-and is evaluated separately as `eval-kebab-life`.
+and is evaluated separately (the `eval-kebab-*` set).
 
 ## Results
 

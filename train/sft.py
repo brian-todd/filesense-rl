@@ -34,7 +34,7 @@ from .dist import Dist, require_out, setup, teardown
 from .model import Tokenized, assistant_loss, load_model
 from .tokcache import tokenized
 
-DEFAULT_DATA = Path("/data/projects/filesense-rl/sft/seed0-life9100-template1800")
+DEFAULT_DATA = Path("/data/projects/filesense-rl/sft/seed0-life9100-template1800-v2")
 CHECKPOINTS = Path("/data/projects/filesense-rl/checkpoints")
 SMALL_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
 

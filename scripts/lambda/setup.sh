@@ -107,8 +107,7 @@ command -v tmux >/dev/null || echo "note: tmux is missing ($SUDO apt-get install
 
 step "data copied from the dev machine (CHECKLIST.md step 4)"
 missing=0
-for d in sft/seed0-life9100-template1800 tasks/eval-id-life tasks/eval-id-template \
-  tasks/eval-kebab-life cache/content; do
+for d in sft/seed0-life9100-template1800-v2 cache/content; do  # eval sets: made by train.small
   if [ -e "$DATA/$d" ]; then echo "ok       $d"; else
     echo "missing  $d"
     missing=1

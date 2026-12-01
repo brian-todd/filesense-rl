@@ -14,7 +14,7 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 GPUS=${1:-2}
-[ -d "$DATA/sft/seed0-life9100-template1800" ] || {
+[ -d "$DATA/sft/seed0-life9100-template1800-v2" ] || {
   echo "the SFT build is missing; copy it first (CHECKLIST.md step 4)" >&2
   exit 1
 }

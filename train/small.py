@@ -27,11 +27,15 @@ from filesense_rl.cli import main as filesense
 from .sft import CHECKPOINTS, DEFAULT_DATA
 
 TASKS = Path("/data/projects/filesense-rl/tasks")
-EVAL_SETS = {  # name: tasks gen arguments
-    "eval-id-life": ["--n", "26", "--seed", "9000", "--trees", "life-small", "--split", "train"],
-    "eval-id-template": ["--n", "12", "--seed", "9001", "--split", "train"],
-    "eval-kebab-life": ["--n", "26", "--seed", "9002", "--trees", "life-small",
-                        "--split", "held-out"],
+# name: tasks gen arguments. 6 tasks per family (the first 2 per family were the sets of
+# the first runs, "eval-id-life" and so on: tasks are generated per index). Deterministic,
+# so each machine makes its own.
+EVAL_SETS = {
+    "eval-id-life-78": ["--n", "78", "--seed", "9000", "--trees", "life-small",
+                        "--split", "train"],
+    "eval-id-template-36": ["--n", "36", "--seed", "9001", "--split", "train"],
+    "eval-kebab-life-78": ["--n", "78", "--seed", "9002", "--trees", "life-small",
+                           "--split", "held-out"],
 }  # fmt: skip
 
 
@@ -69,7 +73,9 @@ def eval_sets() -> list[Path]:
     dirs = []
     for name, gen_args in EVAL_SETS.items():
         d = TASKS / name
-        if not (d / "tasks.jsonl").exists():
+        if not (d / "manifest.json").exists():  # written last: the set is complete
+            if d.exists():
+                raise SystemExit(f"{d} is an incomplete task set (a failed run?); delete it")
             assert filesense(["tasks", "gen", *gen_args, "--out", str(d)]) == 0
         dirs.append(d)
     return dirs

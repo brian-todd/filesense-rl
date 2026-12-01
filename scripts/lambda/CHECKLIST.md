@@ -47,9 +47,10 @@ over NCCL, Docker). If it added you to the docker group, log out and in again.
 
 ```sh
 cd /data/projects/filesense-rl && rsync -aP --relative \
-  sft/seed0-life9100-template1800 tasks/eval-id-life tasks/eval-id-template \
-  tasks/eval-kebab-life cache/content lambda:/data/projects/filesense-rl/
+  sft/seed0-life9100-template1800-v2 cache/content lambda:/data/projects/filesense-rl/
 ```
+
+The eval sets aren't copied: `train.small` makes them (deterministic, a few seconds).
 
 ## 5. Smoke test (about 10 min)
 
