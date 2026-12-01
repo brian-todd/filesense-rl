@@ -49,6 +49,7 @@ uv run python -m train.sft --max-steps 200            # LoRA SFT on an sft build
 uv run python -m train.grpo --adapter <sft adapter>   # GRPO on one-shot tasks, sandbox reward
 uv run filesense eval --tasks <task set> ... --adapter <adapter>   # accuracy per family, by peeks
 uv run python -m train.small --eval-limit 13           # the whole small config on a 0.5B model
+uv run python -m train.push --run <run> --repo <user>/<name>   # Hub folder + model card; --push uploads
 ```
 
 On several GPUs, start SFT or GRPO with `torchrun` (part of torch), one process per GPU;
