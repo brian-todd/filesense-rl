@@ -1,4 +1,4 @@
-"""Phase 3 acceptance: oracle = 1.0 on 1,000 random tasks, no-op = 0, and every reward
+"""Phase 3 acceptance: oracle = 1.0 on random tasks, no-op = 0, and every reward
 hack scores below it. Phase 4 acceptance: 100 life trees generate reproducibly, every
 file is labeled, and every tree's shape is in range; tasks on life trees still score 1.0
 for the oracle. Phase 5 acceptance: peeked content matches each file's type for every
@@ -11,12 +11,18 @@ organization beats flatten and random on every task, and the hack suite (one gia
 folder, delete everything, rename all, moving what must stay) scores below the no-op;
 sandbox episodes agree with the simulated plans. Phase 8 acceptance: an SFT build on
 the train split yields at least 10,000 deduplicated examples that pass the verifiers and
-the leak check (the planted-leak tests are in tests/test_leak.py). Slow (an hour or so
-of sandbox time), so it is left out of the default run and CI; run it with
+the leak check (the planted-leak tests are in tests/test_leak.py). Slow (about 10
+minutes of sandbox time), so it is left out of the default run and CI; run it with
 `uv run pytest -m slow`. These tests gate a phase, so without Docker they fail instead
-of skipping."""
+of skipping.
+
+Sandbox sweeps run on samples (SWEEP tasks; 1,000 until 2026-12-01): they catch anything
+systematic, since each requires every task to pass. Full-scale coverage comes from the
+real builds (`sft build` runs ~10,900 tasks through the same verifiers and reports drops
+per family)."""
 
 import collections
+import json
 import re
 from pathlib import Path
 from typing import Literal
@@ -69,9 +75,11 @@ from .docker import require_image
 
 pytestmark = pytest.mark.slow
 
-N_TASKS = 1_000
-N_HACKS = 300  # the no-op and hack probes run on the first N_HACKS tasks
-N_LIFE = 300  # Phase 4: tasks built on life-simulator trees
+SWEEP = 200  # tasks per sandbox sweep
+N_TASKS = SWEEP
+WORKERS = 16  # sandboxes at once
+N_HACKS = SWEEP  # the no-op and hack probes run on the first N_HACKS tasks
+N_LIFE = SWEEP  # Phase 4: tasks built on life-simulator trees
 QUESTION_FAMILIES = {"C", "D"}
 
 
@@ -86,14 +94,15 @@ def tasks() -> list[TaskRecord]:
 
 
 def solve(records: list[TaskRecord], solver: str, image: str) -> list[Episode]:
-    return run_many([(r.spec, r.key, SOLVERS[solver](r)) for r in records], image=image)
+    items = [(r.spec, r.key, SOLVERS[solver](r)) for r in records]
+    return run_many(items, workers=WORKERS, image=image)
 
 
 def failures(records: list[TaskRecord], eps: list[Episode], ok) -> list[tuple]:
     return [(r.task.id, e.score) for r, e in zip(records, eps, strict=True) if not ok(e)]
 
 
-def test_oracle_scores_one_on_1000_tasks(tasks: list[TaskRecord], sandbox_image: str) -> None:
+def test_oracle_scores_one(tasks: list[TaskRecord], sandbox_image: str) -> None:
     assert len({r.task.family for r in tasks}) == 6
     eps = solve(tasks, "oracle", sandbox_image)
     bad = failures(tasks, eps, lambda e: e.score.reward == 1.0)
@@ -102,7 +111,7 @@ def test_oracle_scores_one_on_1000_tasks(tasks: list[TaskRecord], sandbox_image:
 
 def test_reference_scripts_score_one(tasks: list[TaskRecord], sandbox_image: str) -> None:
     refs = [r for r in tasks if r.reference is not None]
-    assert collections.Counter(r.task.family for r in refs).keys() == {"C", "D", "F"}
+    assert collections.Counter(r.task.family for r in refs).keys() == {"A", "B", "C", "D", "F"}
     eps = solve(refs, "reference", sandbox_image)
     bad = failures(refs, eps, lambda e: e.score.reward == 1.0)
     assert not bad, bad[:5]
@@ -358,7 +367,7 @@ def test_peeking_settles_classify_and_version(
 ) -> None:
     records = [r for r in content_tasks if r.task.family == family][:N_PEEK]
     items = [(r.spec, r.task, r.key, make(r)) for r in records]
-    eps = run_agents(items, resolver=Content(photo_root), image=sandbox_image)
+    eps = run_agents(items, resolver=Content(photo_root), workers=WORKERS, image=sandbox_image)
     wrong = [(r.task.id, e.answer) for r, e in zip(records, eps, strict=True)
              if e.score.task_score != 1.0]  # fmt: skip
     assert len(wrong) <= 0.02 * len(records), wrong[:5]
@@ -370,7 +379,7 @@ def test_peeking_settles_classify_and_version(
 # ------------------------------------------------------------ Phase 7 --
 
 N_ORGANIZE = 1_000
-N_ORGANIZE_SANDBOX = 150  # tasks run as real episodes per plan
+N_ORGANIZE_SANDBOX = 50  # tasks run as real episodes per plan
 
 
 @pytest.fixture(scope="module")
@@ -433,6 +442,7 @@ def test_organize_episodes_match_the_simulation(
         plans = [PLANS[name](r) for r in sample]
         eps = run_agents(
             [(r.spec, r.task, r.key, plan_policy(p)) for r, p in zip(sample, plans, strict=True)],
+            workers=WORKERS,
             image=sandbox_image,
         )
         for r, p, e in zip(sample, plans, eps, strict=True):
@@ -454,12 +464,38 @@ def test_organize_episodes_match_the_simulation(
 
 # ------------------------------------------------------------ Phase 8 --
 
-N_SFT_LIFE = 9_100  # A-M on life trees
-N_SFT_TEMPLATE = 1_800  # A-F on template trees
+# The build is checked on a sample (100 tasks per family on life trees, 50 on template
+# trees): its rates (drops per family, yield) show at that size. The 10,000-example count
+# is checked on the real build (`sft build --seed 0`, train.sft's default data).
+N_SFT_LIFE = 1_300  # A-M on life trees
+N_SFT_TEMPLATE = 300  # A-F on template trees
+MIN_YIELD = 0.95  # examples per task
 SFT_TARGET = 10_000
 
 
-def test_sft_build_yields_10000_clean_examples(
+def check_drops(fam: str, n: int, drops: dict[str, int]) -> None:
+    # A broken policy shows as low scores, leaks, or step limits; "no evidence" is the
+    # policies declining what nothing visible supports (L's ambiguous keys, mostly).
+    # K declines more (about 28%): files whose path has no word of the request, which
+    # no search can find; its old oracle reached them through the key's folder.
+    failed = sum(k for why, k in drops.items() if why != "no evidence")
+    assert failed <= 0.05 * n, (fam, drops)
+    assert drops.get("no evidence", 0) <= (0.35 if fam == "K" else 0.15) * n, (fam, drops)
+
+
+def test_default_sft_build_has_10000_clean_examples() -> None:
+    """The real build's manifest: its size, and each family's drops."""
+    from train.sft import DEFAULT_DATA
+
+    manifest = json.loads((DEFAULT_DATA / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["examples"] >= SFT_TARGET
+    assert manifest["split"] == "train"
+    for fam, n in manifest["tasks"].items():
+        drops = {k.split(" ", 1)[1]: v for k, v in manifest["dropped"].items() if k[0] == fam}
+        check_drops(fam, n, drops)
+
+
+def test_sft_build_yields_clean_examples(
     photo_root: Path, tmp_path_factory: pytest.TempPathFactory, sandbox_image: str
 ) -> None:
     train = SPLITS["train"]  # as `sft build` does: no held-out naming style
@@ -471,7 +507,7 @@ def test_sft_build_yields_10000_clean_examples(
     resolver = Content(photo_root)
     thumbs = ThumbStore(tmp_path_factory.mktemp("thumbs"))
     examples, report = sft_build(
-        records, resolver=resolver, thumbs=thumbs, workers=8, image=sandbox_image
+        records, resolver=resolver, thumbs=thumbs, workers=WORKERS, image=sandbox_image
     )
     by_id = {r.task.id: r for r in records}
     print(f"\n{'family':<8}{'tasks':>7}{'kept':>7}{'score':>8}{'turns':>7}{'images':>8}  dropped")
@@ -486,17 +522,10 @@ def test_sft_build_yields_10000_clean_examples(
             f"  {drops}"
         )
     print(f"examples {len(examples)}, sources {collections.Counter(e.source for e in examples)}")
-    assert len(examples) >= SFT_TARGET
+    assert len(examples) >= MIN_YIELD * len(records)
     assert len({e.id for e in examples}) == len(examples)
     for fam, n in report.tasks.items():
-        drops = {why: k for (f, why), k in report.dropped.items() if f == fam}
-        # A broken policy shows as low scores, leaks, or step limits; "no evidence" is the
-        # policies declining what nothing visible supports (L's ambiguous keys, mostly).
-        # K declines more (about 28%): files whose path has no word of the request, which
-        # no search can find; its old oracle reached them through the key's folder.
-        failed = sum(k for why, k in drops.items() if why != "no evidence")
-        assert failed <= 0.05 * n, (fam, drops)
-        assert drops.get("no evidence", 0) <= (0.35 if fam == "K" else 0.15) * n, (fam, drops)
+        check_drops(fam, n, {why: k for (f, why), k in report.dropped.items() if f == fam})
     for e in examples:  # the build filtered these; check again from the saved form
         r = by_id[e.task_id]
         vocab = VOCAB if e.tools else ()

@@ -99,19 +99,21 @@ def _one_shot(
         workers=workers,
         image=image,
     )
-    clean = {i for (i, _r), e in zip(refs, ref_eps, strict=True) if e.score.reward == 1.0}
-    replies = []
-    for i, r in records:
-        if i in clean:
-            replies.append(("reference", script_response(r.reference or "")))
-        else:
-            replies.append(("oracle", oracle_response(r.key, r.spec)))
-    items = [
-        (r.spec, r.key, reply) for (_i, r), (_src, reply) in zip(records, replies, strict=True)
-    ]
+    # A clean reference's run is its result; the rest run once, with the oracle's reply.
+    done = {i: e for (i, _r), e in zip(refs, ref_eps, strict=True) if e.score.reward == 1.0}
+    rest = [(i, r) for i, r in records if i not in done]
+    rest_replies = {i: oracle_response(r.key, r.spec) for i, r in rest}
+    rest_eps = run_many(
+        [(r.spec, r.key, rest_replies[i]) for i, r in rest], workers=workers, image=image
+    )
+    episodes = {**done, **{i: e for (i, _r), e in zip(rest, rest_eps, strict=True)}}
     out: list[Result] = []
-    eps = run_many(items, workers=workers, image=image)
-    for (i, r), (src, reply), e in zip(records, replies, eps, strict=True):
+    for i, r in records:
+        e = episodes[i]
+        if i in done:
+            src, reply = "reference", script_response(r.reference or "")
+        else:
+            src, reply = "oracle", rest_replies[i]
         if e.score.hard_fail is not None or e.score.task_score < MIN_TASK_SCORE:
             out.append((i, r, None, "low score"))
             continue
