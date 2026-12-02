@@ -185,7 +185,7 @@ def slipped_example():
     )
 
 
-@pytest.mark.parametrize("model", ["Qwen/Qwen2.5-0.5B-Instruct", tv.GEMMA])
+@pytest.mark.parametrize("model", ["Qwen/Qwen2.5-0.5B-Instruct", tv.GEMMA, tv.QWEN35])
 def test_a_mistaken_call_is_context_not_a_label(model: str) -> None:
     """A demonstrated slip (train: false) stays in the tokens but out of the labels; the
     fix and the answer are learned."""
@@ -412,3 +412,82 @@ def test_generator_shows_the_episodes_thumbnails(gemma_tok, tmp_path, monkeypatc
     assert images == shas
     assert last == {"role": "tool", "content": [{"type": "text", "text": "(no output)"},
                                                 {"type": "image"}]}  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def qwen35_tok():
+    try:
+        return tm.load_tokenizer(tv.QWEN35)
+    except OSError:
+        pytest.skip("Qwen3.5's tokenizer isn't cached")
+
+
+def test_qwen35_labels_are_the_assistant_turns(qwen35_tok) -> None:
+    """With thinking, the generation prompt opens the thought (`<think>\\n`), so a
+    turn's labels start at the rationale; without, at the call or answer."""
+    ex = tv.image_episode(["0" * 64, "1" * 64])  # text only: the images are dropped
+    runs = labeled_runs(tm.tokenize(ex, qwen35_tok, thinking=True), qwen35_tok)
+    assert len(runs) == 4
+    assert runs[0].startswith("Peek a.txt.\n</think>\n\n<tool_call>\n<function=peek>")
+    assert runs[-1] == "An invoice.\n</think>\n\ninvoice 1<|im_end|>\n"
+    plain = labeled_runs(tm.tokenize(ex, qwen35_tok, thinking=False), qwen35_tok)
+    assert plain[0].startswith("<tool_call>")
+    assert plain[-1] == "invoice 1<|im_end|>\n"
+    assert "NOTES" not in "".join(runs + plain)
+
+
+def test_qwen35_tokens_for_thumbnails(qwen35_tok, tmp_path) -> None:
+    """The real tokenizer and image processor: each thumbnail is its markers around one
+    pad token per merged patch block, in its own tool result, and none of it labeled."""
+    from train.vision import vision_for
+
+    v = vision_for(tv.QWEN35)
+    assert v is not None
+    assert v.boi is None
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12", "RECEIPT\nCafe")
+    v.thumbs = store
+    ex = tv.image_episode(shas)
+    t = tm.tokenize(ex, qwen35_tok, thinking=True, vision=v)
+    text = tm.tokenize(ex, qwen35_tok, thinking=True)
+    start, end = qwen35_tok.convert_tokens_to_ids(["<|vision_start|>", "<|vision_end|>"])
+    n = [v.soft_tokens(s) for s in shas]
+    assert t.input_ids.count(v.image) == sum(n)
+    starts = [i for i, x in enumerate(t.input_ids) if x == start]
+    assert len(starts) == 2 == t.input_ids.count(end)
+    for s, k in zip(starts, n, strict=True):
+        assert t.input_ids[s + 1 : s + k + 2] == [v.image] * k + [end]
+    decoded = qwen35_tok.decode(t.input_ids)
+    assert decoded.index("NOTES") < decoded.index("<|vision_start|>")
+    assert decoded.count("<tool_response>") == 3
+    marks = {v.image, start, end}
+    assert all(y == tm.IGNORE for x, y in zip(t.input_ids, t.labels, strict=True) if x in marks)
+    assert [y for y in t.labels if y != tm.IGNORE] == [y for y in text.labels if y != tm.IGNORE]
+
+
+def test_expansion_matches_qwens_processor(qwen35_tok, tmp_path) -> None:
+    """Our pad-token count against Qwen's own (Qwen3VLProcessor.replace_image_token,
+    called without building the processor, which needs torchvision for video)."""
+    import io
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from PIL import Image
+    from transformers.models.qwen3_vl import Qwen3VLProcessor
+
+    from train.vision import vision_for
+
+    v = vision_for(tv.QWEN35)
+    assert v is not None
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12")
+    buf = io.BytesIO()
+    Image.new("RGB", (448, 300), (200, 120, 40)).save(buf, format="JPEG")  # a photo's shape
+    shas.append(store.put(buf.getvalue()))
+    v.thumbs = store
+    me = SimpleNamespace(image_processor=v.processor, image_token="<|image_pad|>")
+    for sha in shas:
+        out = v.processor(images=[v.picture(sha)], return_tensors="pt")
+        theirs = Qwen3VLProcessor.replace_image_token(cast(Any, me), out, 0)
+        want = qwen35_tok(theirs, add_special_tokens=False).input_ids
+        ours, _ = v.expand([v.image], [tm.IGNORE], [sha])
+        assert ours == want
+        assert 100 <= v.soft_tokens(sha) <= 300
