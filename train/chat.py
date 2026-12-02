@@ -4,16 +4,18 @@ Pure Python (no torch), so it is tested in the default suite.
 
 - **Messages:** an SFTExample's messages as a chat template takes them, content as plain
   strings (or parts, for a vision model's thumbnails). With `thinking`, a step's
-  rationale goes where the template puts reasoning: Gemma 4 renders a `reasoning` field
-  in its thinking channel; a template with no such field (Qwen2.5) gets it as a
+  rationale goes where the template puts reasoning: a reasoning field where the
+  template reads one (`reasoning_content` for Qwen3.5, which Gemma 4 reads too, into
+  its thinking channel); a template with no such field (Qwen2.5) gets it as a
   `<think>...</think>` block at the start of the content, which `parse_reply` strips,
   so a rationale never mixes into an answer the verifier reads. Without `thinking`,
   rationales are dropped.
 - **Spans:** the character spans of the text the model must produce (each assistant
   turn, through its end-of-turn marker), found by rendering each prefix of the
   conversation and checking it is a prefix of the whole.
-- **Replies:** a generated turn parsed back into a tool call or an answer, for Qwen-style
-  (`<tool_call>{json}</tool_call>`) and Gemma-style (`<|tool_call>call:NAME{...}`) output.
+- **Replies:** a generated turn parsed back into a tool call or an answer, for Qwen2.5
+  (`<tool_call>{json}</tool_call>`), Qwen3.5 (`<tool_call><function=NAME><parameter=args>
+  [json]</parameter>...`), and Gemma (`<|tool_call>call:NAME{...}`) output.
 """
 
 from __future__ import annotations
@@ -31,21 +33,25 @@ Render = Callable[[list[dict[str, Any]], list[dict[str, Any]] | None, bool], str
 THINK_OPEN, THINK_CLOSE = "<think>\n", "\n</think>\n"
 
 
-def uses_reasoning_field(chat_template: str) -> bool:
-    """Whether a chat template renders a `reasoning` field (Gemma 4 does; Qwen2.5 doesn't)."""
-    return "reasoning" in chat_template
+def reasoning_field(chat_template: str) -> str | None:
+    """The message field a chat template renders reasoning from (`reasoning_content` for
+    Qwen3.5, and Gemma 4, which reads either; `reasoning`), or None (Qwen2.5)."""
+    for name in ("reasoning_content", "reasoning"):
+        if name in chat_template:
+            return name
+    return None
 
 
-def _with_thought(content: str, why: str | None, *, thinking: bool, field: bool) -> dict:
+def _with_thought(content: str, why: str | None, *, thinking: bool, field: str | None) -> dict:
     if not thinking or not why:
         return {"content": content}
     if field:
-        return {"content": content, "reasoning": why}
+        return {"content": content, field: why}
     return {"content": f"{THINK_OPEN}{why}{THINK_CLOSE}{content}"}
 
 
 def assistant_turn(
-    content: str, why: str | None, call: ToolCall | None, *, thinking: bool, field: bool
+    content: str, why: str | None, call: ToolCall | None, *, thinking: bool, field: str | None
 ) -> dict[str, Any]:
     msg: dict[str, Any] = {
         "role": "assistant",
@@ -64,7 +70,7 @@ def _parts(m: Message) -> list[dict[str, Any]]:
 
 
 def model_messages(
-    example: SFTExample, *, thinking: bool, field: bool, images: bool = False
+    example: SFTExample, *, thinking: bool, field: str | None, images: bool = False
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
     """The example's messages and tools for a chat template. With `images`, a message
     holding a thumbnail keeps its parts (the template writes an image placeholder after
@@ -109,36 +115,69 @@ def assistant_spans(
 # ------------------------------------------------------------------ replies --
 
 _QWEN_CALL = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+_XML_CALL = re.compile(r"<tool_call>\s*<function=([\w.-]+)>(.*?)</function>\s*</tool_call>", re.S)
+_XML_PARAM = re.compile(r"<parameter=([\w.-]+)>\n?(.*?)\n?</parameter>", re.S)
 _GEMMA_CALL = re.compile(r"<\|tool_call>call:(\w+)\{(.*?)\}<tool_call\|>", re.S)
 _GEMMA_STR = re.compile(r'<\|"\|>(.*?)<\|"\|>', re.S)
 _THINK = re.compile(r"<think>.*?</think>\s*", re.S)
 _CHANNEL = re.compile(r"<\|channel>.*?<channel\|>", re.S)
 _ENDS = ("<|im_end|>", "<turn|>", "<|endoftext|>", "<eos>")
+THOUGHT_TAGS = (("<think>", "</think>"), ("<|channel>", "<channel|>"))
+
+
+def open_thought(prompt: str) -> str:
+    """The thought a rendered prompt leaves open, from its opening tag on ("<think>\\n"
+    for Qwen3.5's thinking mode; Gemma 4's thought channel after a tool result), which
+    the reply continues; "" if none. `parse_reply(reply, opened=...)` puts it back."""
+    for open_, close in THOUGHT_TAGS:
+        k = prompt.rfind(open_)
+        if k >= 0 and close not in prompt[k:]:
+            return prompt[k:]
+    return ""
+
+
+def _thought(text: str) -> str:
+    channel = "<|channel>" in text or "<channel|>" in text  # Gemma's, labeled "thought"
+    for tag in ("<think>", "</think>", "<|channel>", "<channel|>"):
+        text = text.replace(tag, "")
+    return text.strip().removeprefix("thought").strip() if channel else text.strip()
 
 
 def strip_thought(text: str) -> tuple[str, str | None]:
     """(the text without its thinking block, the thought or None). A reply may start
-    inside the block when the prompt opened it (Gemma's thinking mode does after a tool
-    result), so a closing tag with no opening one ends a thought that began the text."""
-    close = text.find("<channel|>")
-    if close >= 0 and "<|channel>" not in text[:close]:
-        return text[close + len("<channel|>") :], text[:close].strip()
-    start = text.find("<|channel>")
-    if start >= 0 and "<channel|>" not in text[start:]:  # cut off while thinking: no answer
-        thought = text[start + len("<|channel>") :].removeprefix("thought")
-        return text[:start], thought.strip()
+    inside the block when the prompt opened it, so a closing tag with no opening one
+    ends a thought that began the text; an opening tag with no closing one is a reply
+    cut off while thinking, with no answer."""
+    for open_, close in THOUGHT_TAGS:
+        c = text.find(close)
+        if c >= 0 and open_ not in text[:c]:
+            return text[c + len(close) :], _thought(text[:c])
+        o = text.find(open_)
+        if o >= 0 and close not in text[o:]:
+            return text[:o], _thought(text[o:])
     m = _THINK.search(text) or _CHANNEL.search(text)
     if m is None:
         return text, None
-    thought = m.group(0)
-    for tag in ("<think>", "</think>", "<|channel>thought", "<|channel>", "<channel|>"):
-        thought = thought.replace(tag, "")
-    return text[: m.start()] + text[m.end() :], thought.strip()
+    return text[: m.start()] + text[m.end() :], _thought(m.group(0))
 
 
-def parse_reply(text: str) -> ToolCall | Answer:
+def _xml_call(m: re.Match[str], why: str | None) -> ToolCall | None:
+    """A Qwen3.5 call: `args` holds the argv as a JSON list."""
+    params = dict(_XML_PARAM.findall(m.group(2)))
+    try:
+        argv = json.loads(params.get("args", "[]"))
+    except json.JSONDecodeError:
+        return None
+    if isinstance(argv, list) and all(isinstance(a, str) for a in argv):
+        return ToolCall(m.group(1), argv, why)
+    return None
+
+
+def parse_reply(text: str, opened: str = "") -> ToolCall | Answer:
     """A generated assistant turn as the action it takes: its first tool call, or else
-    its text (thinking removed) as the answer."""
+    its text (thinking removed) as the answer. `opened`: the thought the prompt left
+    open (`open_thought`), which the reply continues."""
+    text = opened + text
     for end in _ENDS:
         text = text.split(end, 1)[0]
     body, why = strip_thought(text)
@@ -153,6 +192,8 @@ def parse_reply(text: str) -> ToolCall | Answer:
                 return ToolCall(call["name"], list(argv), why)
         except json.JSONDecodeError, AttributeError:
             pass
+    if (m := _XML_CALL.search(body)) is not None and (call := _xml_call(m, why)) is not None:
+        return call
     if (m := _GEMMA_CALL.search(body)) is not None:
         return ToolCall(m.group(1), _GEMMA_STR.findall(m.group(2)), why)
     return Answer(body.strip() + "\n" if body.strip() else "", why)
@@ -164,7 +205,7 @@ def history(
     steps: list[StepResult],
     *,
     thinking: bool,
-    field: bool,
+    field: str | None,
     images: bool = False,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:

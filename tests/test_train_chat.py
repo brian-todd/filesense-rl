@@ -14,8 +14,9 @@ from train.chat import (
     assistant_spans,
     history,
     model_messages,
+    open_thought,
     parse_reply,
-    uses_reasoning_field,
+    reasoning_field,
 )
 
 PROMPT = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "TASK"}]
@@ -45,10 +46,10 @@ def episode():
 
 def test_reasoning_goes_where_the_template_puts_it() -> None:
     ex, _a, _s = episode()
-    gemma, _ = model_messages(ex, thinking=True, field=True)
+    gemma, _ = model_messages(ex, thinking=True, field="reasoning")
     assert gemma[2]["reasoning"] == "The name doesn't say; I'll peek."
     assert gemma[2]["content"] == ""
-    qwen, tools = model_messages(ex, thinking=True, field=False)
+    qwen, tools = model_messages(ex, thinking=True, field=None)
     assert "reasoning" not in qwen[2]
     assert qwen[2]["content"] == f"{THINK_OPEN}The name doesn't say; I'll peek.{THINK_CLOSE}"
     assert qwen[2]["tool_calls"][0]["function"] == {
@@ -59,16 +60,21 @@ def test_reasoning_goes_where_the_template_puts_it() -> None:
     assert qwen[4]["content"].endswith("invoice 1\n")
     assert tools is not None
     assert [t["function"]["name"] for t in tools][-1] == "peek"
-    plain, _ = model_messages(ex, thinking=False, field=False)
+    plain, _ = model_messages(ex, thinking=False, field=None)
     assert all("reasoning" not in m and "<think>" not in m["content"] for m in plain)
-    assert uses_reasoning_field("{{ message.get('reasoning') }}")
-    assert not uses_reasoning_field("{{ message.content }}")
+    assert reasoning_field("{{ message.get('reasoning') }}") == "reasoning"
+    assert reasoning_field("{{ m.get('reasoning') or m.get('reasoning_content') }}") == (
+        "reasoning_content"
+    )
+    assert reasoning_field("{{ message.content }}") is None
+    qwen35, _ = model_messages(ex, thinking=True, field="reasoning_content")
+    assert qwen35[2]["reasoning_content"] == "The name doesn't say; I'll peek."
 
 
 def test_history_matches_training_messages() -> None:
     """At eval, an episode so far is rendered exactly as SFT examples were."""
     ex, actions, steps = episode()
-    for field in (True, False):
+    for field in ("reasoning", None):
         trained, _ = model_messages(ex, thinking=True, field=field)
         assert history(PROMPT, actions[:1], steps, thinking=True, field=field) == trained[:4]
 
@@ -83,11 +89,11 @@ def test_history_with_thumbnails_matches_training_messages() -> None:
                         peeked=True, image=img)
              for k, (a, out, img) in enumerate(zip(actions, ["NOTES\n", "", ""],
                                                    [None, *ex.images], strict=True))]  # fmt: skip
-    trained, _ = model_messages(ex, thinking=True, field=True, images=True)
-    got = history(PROMPT, actions, steps, thinking=True, field=True, images=True)
+    trained, _ = model_messages(ex, thinking=True, field="reasoning", images=True)
+    got = history(PROMPT, actions, steps, thinking=True, field="reasoning", images=True)
     assert got == trained[:-1]  # all but the answer
-    text_only, _ = model_messages(ex, thinking=True, field=True)
-    assert history(PROMPT, actions, steps, thinking=True, field=True) == text_only[:-1]
+    text_only, _ = model_messages(ex, thinking=True, field="reasoning")
+    assert history(PROMPT, actions, steps, thinking=True, field="reasoning") == text_only[:-1]
 
 
 def render(msgs: list[dict[str, Any]], tools, gen: bool) -> str:
@@ -165,12 +171,12 @@ def test_thumbnails_become_image_parts_only_for_a_vision_model() -> None:
         task_id="G.x", family="G", prompt=PROMPT, actions=actions, steps=steps, score=1.0
     )
     assert ex.images == ["ab" * 32]
-    with_images, _ = model_messages(ex, thinking=True, field=True, images=True)
+    with_images, _ = model_messages(ex, thinking=True, field="reasoning", images=True)
     assert with_images[3] == {
         "role": "tool",
         "content": [{"type": "text", "text": "(no output)"}, {"type": "image"}],
     }
-    text_only, _ = model_messages(ex, thinking=True, field=True)
+    text_only, _ = model_messages(ex, thinking=True, field="reasoning")
     assert text_only[3] == {"role": "tool", "content": "(no output)"}
     assert with_images[:3] == text_only[:3]
     assert with_images[4:] == text_only[4:]
@@ -180,8 +186,42 @@ def test_history_says_when_the_calls_run_out() -> None:
     """At the step limit, the last result tells the model to answer; before it, nothing."""
     _ex, actions, steps = episode()
     calls = actions[:1]
-    at_limit = history(PROMPT, calls, steps, thinking=True, field=True, limit=1)
+    at_limit = history(PROMPT, calls, steps, thinking=True, field="reasoning", limit=1)
     assert at_limit[-1]["content"] == "INVOICE\n" + OUT_OF_CALLS
-    before = history(PROMPT, calls, steps, thinking=True, field=True, limit=2)
-    assert before == history(PROMPT, calls, steps, thinking=True, field=True)
+    before = history(PROMPT, calls, steps, thinking=True, field="reasoning", limit=2)
+    assert before == history(PROMPT, calls, steps, thinking=True, field="reasoning")
     assert before[-1]["content"] == "INVOICE\n"
+
+
+QWEN35_CALL = (
+    "Peek it.\n</think>\n\n<tool_call>\n<function=peek>\n<parameter=args>\n"
+    '["--image", "Downloads/a b.pdf"]\n</parameter>\n</function>\n</tool_call><|im_end|>'
+)
+
+
+def test_parse_qwen35_tool_call() -> None:
+    """Qwen3.5 writes a call as XML, the argv as a JSON list; its thinking prompt opened
+    the thought, so the reply starts inside it."""
+    want = ToolCall("peek", ["--image", "Downloads/a b.pdf"], "Peek it.")
+    assert parse_reply(QWEN35_CALL, "<think>\n") == want
+    assert parse_reply(QWEN35_CALL) == want  # a lone closing tag still ends the thought
+    bad = QWEN35_CALL.replace('["--image", "Downloads/a b.pdf"]', "Downloads/a.pdf")
+    assert isinstance(parse_reply(bad, "<think>\n"), Answer)
+
+
+def test_parse_qwen35_answers() -> None:
+    assert parse_reply("It's an invoice.\n</think>\n\ninvoice 1<|im_end|>", "<think>\n") == (
+        Answer("invoice 1\n", "It's an invoice.")
+    )
+    # Cut off while thinking: the prompt's open thought never closed, so no answer.
+    assert parse_reply("1. The user wants", "<think>\n") == Answer("", "1. The user wants")
+    # A thought that starts with "thought" keeps it (only Gemma's channel is labeled).
+    assert parse_reply("thoughtful</think>done") == Answer("done\n", "thoughtful")
+
+
+def test_open_thought() -> None:
+    assert open_thought("<|im_start|>assistant\n<think>\n") == "<think>\n"
+    assert open_thought("<|im_start|>assistant\n<think>\n\n</think>\n\n") == ""
+    assert open_thought("<|turn>model\n<|channel>thought\n") == "<|channel>thought\n"
+    assert open_thought("<|turn>model\n<|channel>thought\nx<channel|>") == ""
+    assert open_thought("<|im_start|>assistant\n") == ""

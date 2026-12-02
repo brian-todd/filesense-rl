@@ -16,7 +16,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenizerBase
+from transformers import (
+    AutoConfig,
+    AutoModelForCausalLM,
+    AutoModelForImageTextToText,
+    AutoTokenizer,
+    PreTrainedTokenizerBase,
+)
 
 from filesense_rl.env.agent import Action, Answer, ToolCall
 from filesense_rl.schema import EnvConfig, SFTExample, StepResult
@@ -25,8 +31,9 @@ from .chat import (
     assistant_spans,
     history,
     model_messages,
+    open_thought,
     parse_reply,
-    uses_reasoning_field,
+    reasoning_field,
 )
 
 if TYPE_CHECKING:
@@ -47,6 +54,18 @@ def chat_template(tok: PreTrainedTokenizerBase) -> str:
     return str(tok.chat_template or "")
 
 
+def use_reference_kernels() -> None:
+    """Run Qwen3.5's linear-attention layers with transformers' plain-PyTorch functions,
+    for the CPU: with flash-linear-attention installed, transformers binds its Triton
+    kernels at import, and those need a GPU."""
+    import inspect
+
+    from transformers.models.qwen3_5 import modeling_qwen3_5 as q
+
+    for name in ("torch_chunk_gated_delta_rule", "torch_recurrent_gated_delta_rule"):
+        setattr(q, name, inspect.unwrap(getattr(q, name)))
+
+
 def load_model(
     name: str,
     *,
@@ -57,7 +76,9 @@ def load_model(
     device: str = "cuda",
 ) -> Any:
     """A causal LM in bf16 (or 4-bit), optionally with a trained adapter or fresh LoRA
-    layers (rank `lora_r`) on every linear projection."""
+    layers (rank `lora_r`) on every linear projection. A vision model loads whole, with
+    its vision encoder (as AutoModelForImageTextToText: for Qwen3.5,
+    AutoModelForCausalLM would load only the language model)."""
     kw: dict[str, Any] = {"dtype": torch.bfloat16, "cache_dir": HF_CACHE}
     if four_bit:
         from transformers import BitsAndBytesConfig
@@ -68,7 +89,12 @@ def load_model(
             bnb_4bit_compute_dtype=torch.bfloat16,
         )
         kw["device_map"] = {"": device}
-    model = AutoModelForCausalLM.from_pretrained(name, **kw)
+    if str(device).startswith("cpu"):
+        use_reference_kernels()
+    cfg = AutoConfig.from_pretrained(name, cache_dir=HF_CACHE)
+    vision = getattr(cfg, "vision_config", None) is not None
+    auto = AutoModelForImageTextToText if vision else AutoModelForCausalLM
+    model = auto.from_pretrained(name, **kw)
     if not four_bit:
         model.to(device)
     if gradient_checkpointing:
@@ -100,7 +126,12 @@ def load_model(
 
 # A multimodal model's language-model projections (Gemma 4: model.language_model.*);
 # its vision and audio encoders stay frozen without adapters.
-LM_PROJECTIONS = r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"
+# The language model's attention and MLP projections; for Qwen3.5's linear-attention
+# layers, their input and output projections (in_proj_b and _a make one number per head).
+LM_PROJECTIONS = (
+    r".*language_model.*\."
+    r"(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|out_proj)"
+)
 
 
 def lora_targets(model: Any) -> str:
@@ -150,7 +181,7 @@ def tokenize(
     """The example's tokens, labeled only inside assistant turns it trains on (not a
     demonstrated mistake: `train: false`). With `vision`, its thumbnails become image
     tokens (unlabeled); without, only their tool results' text."""
-    field = uses_reasoning_field(chat_template(tok))
+    field = reasoning_field(chat_template(tok))
     images = vision is not None and bool(example.images)
     msgs, tools = model_messages(example, thinking=thinking, field=field, images=images)
     text, spans = assistant_spans(renderer(tok, thinking=thinking), msgs, tools)
@@ -189,7 +220,7 @@ def _chunk_ce(
     logits = head(hidden).float()
     if cap:
         logits = torch.tanh(logits / cap) * cap
-    return torch.nn.functional.cross_entropy(logits, targets, reduction="sum")
+    return torch.nn.functional.cross_entropy(logits, targets, reduction="none")
 
 
 def assistant_loss(
@@ -198,10 +229,14 @@ def assistant_loss(
     labels: torch.Tensor,
     images: dict[str, torch.Tensor] | None = None,
 ) -> torch.Tensor:
-    """Mean next-token cross-entropy over labeled positions, applying the LM head only
-    there, LOSS_CHUNK positions at a time (recomputed in backward). Equal to the usual
-    causal LM loss, without full-sequence logits. `images`: the pixel inputs of the
-    thumbnails whose tokens `input_ids` holds (Vision.inputs)."""
+    """Next-token cross-entropy over labeled positions, applying the LM head only there,
+    LOSS_CHUNK positions at a time (recomputed in backward): each row's mean, averaged
+    over rows. For one row, the usual causal LM loss, without full-sequence logits.
+
+    Rows are separate examples, right-padded (`pad_batch`): a causal model's real
+    tokens never see the padding after them, so no attention mask is needed. `images`:
+    the pixel inputs of the thumbnails whose tokens `input_ids` holds, in row order
+    (Vision.inputs)."""
     from torch.utils.checkpoint import checkpoint
 
     from .vision import mm_token_types
@@ -213,14 +248,39 @@ def assistant_loss(
     hidden = lm.model(input_ids=input_ids, **kw).last_hidden_state  # (B, T, H)
     targets = labels[:, 1:]
     keep = targets != IGNORE
+    rows = torch.arange(len(targets), device=targets.device)[:, None].expand_as(targets)[keep]
     h, y = hidden[:, :-1][keep], targets[keep]  # (N, H), (N,): N = labeled tokens
     cap = softcap(model)
-    total = sum(
+    per_token = [
         checkpoint(_chunk_ce, h[i : i + LOSS_CHUNK], y[i : i + LOSS_CHUNK], lm.lm_head, cap,
                    use_reentrant=False)
         for i in range(0, len(y), LOSS_CHUNK)
-    )  # fmt: skip
-    return cast(torch.Tensor, total) / max(1, len(y))
+    ]  # fmt: skip
+    if not per_token:
+        return hidden.sum() * 0.0  # nothing labeled: zero, still connected to the graph
+    sums = torch.zeros(len(targets), device=h.device).index_add(0, rows, torch.cat(per_token))
+    return (sums / keep.sum(1).clamp(min=1)).mean()
+
+
+def pad_batch(
+    items: Sequence[Tokenized], device: Any, pad_id: int = 0
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Examples as one right-padded batch: (input_ids, labels), padding unlabeled."""
+    width = max(len(t.input_ids) for t in items)
+    ids = torch.full((len(items), width), pad_id, dtype=torch.long)
+    labels = torch.full((len(items), width), IGNORE, dtype=torch.long)
+    for r, t in enumerate(items):
+        ids[r, : len(t.input_ids)] = torch.tensor(t.input_ids)
+        labels[r, : len(t.labels)] = torch.tensor(t.labels)
+    return ids.to(device), labels.to(device)
+
+
+def set_checkpointing(model: Any, on: bool) -> None:
+    """Turn activation checkpointing on or off in a model that was loaded with it (each
+    decoder layer checks its flag on every call)."""
+    for m in model.modules():
+        if hasattr(m, "gradient_checkpointing") and hasattr(m, "_gradient_checkpointing_func"):
+            m.gradient_checkpointing = on
 
 
 # ---------------------------------------------------------------- generation --
@@ -236,10 +296,10 @@ class Generator:
     max_new_tokens: int = 1024
     max_prompt_tokens: int = 16384
     vision: Vision | None = None  # a vision model's thumbnails (None: peeks stay text)
-    reasoning_field: bool = field(init=False)
+    reasoning_key: str | None = field(init=False)
 
     def __post_init__(self) -> None:
-        self.reasoning_field = uses_reasoning_field(chat_template(self.tok))
+        self.reasoning_key = reasoning_field(chat_template(self.tok))
 
     @torch.no_grad()
     def reply(
@@ -252,6 +312,7 @@ class Generator:
         from .vision import mm_token_types
 
         text = renderer(self.tok, thinking=self.thinking)(messages, tools, True)
+        opened = open_thought(text)  # the reply continues a thought the prompt opened
         tokens: list[int] = self.tok(text, add_special_tokens=False).input_ids
         kw: dict[str, Any] = {}
         if images:
@@ -272,7 +333,7 @@ class Generator:
             pad_token_id=self.tok.pad_token_id,
             **kw,
         )
-        return str(self.tok.decode(out[0, ids.shape[1] :], skip_special_tokens=False))
+        return opened + str(self.tok.decode(out[0, ids.shape[1] :], skip_special_tokens=False))
 
     def policy(
         self,
@@ -289,7 +350,7 @@ class Generator:
             del actions[len(steps) :]
             see = self.vision is not None
             msgs = history(prompt, actions, steps, thinking=self.thinking,
-                           field=self.reasoning_field, images=see,
+                           field=self.reasoning_key, images=see,
                            limit=max_steps)  # fmt: skip
             shown = [s.image for s in steps if see and s.image is not None]
             action = parse_reply(self.reply(msgs, list(tools), shown))

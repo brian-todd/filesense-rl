@@ -29,7 +29,7 @@ from filesense_rl.render.prompt import one_shot_messages
 from filesense_rl.tasks.build import METADATA, generate
 from filesense_rl.tasks.splits import SPLITS
 
-from .chat import parse_reply
+from .chat import open_thought, parse_reply
 from .dist import from_env, local_device, require_out
 from .model import load_model, load_tokenizer
 from .sft import CHECKPOINTS, SMALL_MODEL
@@ -62,10 +62,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def completion_text(completion: Any) -> str:
-    """A completion's reply text (conversational or plain), thinking removed."""
+def completion_text(completion: Any, opened: str = "") -> str:
+    """A completion's reply text (conversational or plain), thinking removed. `opened`:
+    the thought the prompt left open, which the completion continues (`open_thought`)."""
     text = completion[-1]["content"] if isinstance(completion, list) else str(completion)
-    action = parse_reply(text)
+    action = parse_reply(text, opened)
     return getattr(action, "text", "")
 
 
@@ -79,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or CHECKPOINTS / f"grpo-{time.strftime('%Y%m%d-%H%M%S')}"
     tok = load_tokenizer(args.model)
     records, rows = [], []
+    opened = ""  # the thought every prompt leaves open (the same template for all)
     families = args.families.split(",")
     for r in generate(args.seed, args.tasks, families, args.trees, SPLITS["train"]):
         prompt = one_shot_messages(r.task, r.spec)
@@ -87,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
                 prompt, tokenize=False, add_generation_prompt=True, enable_thinking=args.thinking
             )
         )
+        opened = open_thought(text)
         if len(tok(text, add_special_tokens=False).input_ids) > args.max_prompt_tokens:
             continue
         rows.append({"prompt": prompt, "task": len(records)})
@@ -97,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def sandbox_reward(prompts, completions, task, **_kw) -> list[float | None]:
         items = [
-            (records[i].spec, records[i].key, completion_text(c))
+            (records[i].spec, records[i].key, completion_text(c, opened))
             for i, c in zip(task, completions, strict=True)
         ]
         return [e.score.reward for e in run_many(items, workers=args.workers, image=image)]

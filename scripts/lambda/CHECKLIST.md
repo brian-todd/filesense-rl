@@ -6,8 +6,10 @@ instance's disk, so copy results back first, or keep the data root on a persiste
 filesystem. Everything not needing the GPUs is done before launch.
 
 `MODEL` picks the model for setup, the smoke test, and the run:
-`Qwen/Qwen2.5-0.5B-Instruct` (the default) or `google/gemma-4-E2B-it`. Use GPUs with at
-least 40 GB each for Gemma (A6000, L40S, A100, H100).
+`Qwen/Qwen2.5-0.5B-Instruct` (the default, text only), `Qwen/Qwen3.5-0.8B` (with image
+peeks; its linear-attention layers use flash-linear-attention's Triton kernels), or
+`google/gemma-4-E2B-it`. Use GPUs with at least 40 GB each for Gemma (A6000, L40S,
+A100, H100).
 
 Measured on 2 A6000s (2026-12-01, the 0.5B model): setup 5 min, smoke test 6 min, SFT
 ~16k tokens/s, GRPO ~50 s/step, eval ~7 s per task per GPU. Gemma 4 E2B has about 4x the
@@ -79,9 +81,9 @@ ssh lambda 'tail -f ~/smoke.out'                                              # 
 
 Its SFT `tok/s`, GRPO `step_time`, and eval `tasks so far` times size the run.
 
-Optional, about 10 min for Gemma: SFT speed with and without gradient checkpointing (10
-steps each). If the second is faster and doesn't run out of memory, start the run with
-`SFT_CHECKPOINTING=0`.
+Optional, about 20 min for Gemma: SFT speed in four setups (10 steps each; see the
+script's header). Start the run with the fastest setup that didn't run out of memory,
+using the settings the header gives for it.
 
 ```sh
 ssh lambda 'cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it nohup bash scripts/lambda/sft_speed.sh > ~/speed.out 2>&1 < /dev/null &'
@@ -97,7 +99,7 @@ ssh lambda 'tail -f ~/run.out'                                                # 
 
 Settings (environment): `MODEL`, `GPUS` (all), `SFT_BATCH` (32, or the nearest multiple
 of `GPUS`), `SFT_STEPS` (320 = about one epoch), `GRPO_STEPS` (100), `GRPO_TASKS` (1024),
-`EVAL_LIMIT` (all 192 tasks; 26 = 2 per family, the first runs' sets), `SFT_MAX_LENGTH` (16384), `SFT_CHECKPOINTING` (1; 0 is faster but needs more memory), `BASE_EVAL` (1; 0 skips the untrained model's eval), `EVAL_EXTRA` (e.g. `--max-new-tokens 512`). SFT time ≈ steps × 32 × 7,200 tokens ÷
+`EVAL_LIMIT` (all 192 tasks; 26 = 2 per family, the first runs' sets), `SFT_MAX_LENGTH` (16384), `SFT_CHECKPOINTING` (1; 0 is faster but needs more memory), `SFT_CHECKPOINT_ABOVE` (0; N checkpoints only passes over N tokens), `SFT_BATCH_TOKENS` (0; N groups a step's examples into padded passes of up to N tokens), `BASE_EVAL` (1; 0 skips the untrained model's eval), `EVAL_EXTRA` (e.g. `--max-new-tokens 512`). SFT time ≈ steps × 32 × 7,200 tokens ÷
 tokens per second.
 
 ## 7. Copy results back (dev machine)

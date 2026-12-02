@@ -2,9 +2,11 @@
 1 make the same updates as one process accumulating over 2. Skipped where the train
 group isn't installed (CI)."""
 
+import contextlib
 import os
 import socket
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -13,19 +15,26 @@ transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
 
 from train import dist  # noqa: E402
-from train.model import IGNORE, Tokenized  # noqa: E402
-from train.sft import train_loop  # noqa: E402
+from train.model import (  # noqa: E402
+    IGNORE,
+    Tokenized,
+    set_checkpointing,
+)
+from train.sft import micro_batches, train_loop  # noqa: E402
 
 STEPS = 3
 
 
-def tiny_lora():
+def tiny_lora(checkpointing: bool = False):
     cfg = transformers.Qwen2Config(
         vocab_size=97, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
         num_attention_heads=2, num_key_value_heads=1, max_position_embeddings=256,
     )  # fmt: skip
     torch.manual_seed(0)
     model = transformers.Qwen2ForCausalLM(cfg)
+    if checkpointing:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        model.enable_input_require_grads()
     lora = peft.LoraConfig(r=4, lora_alpha=8, target_modules="all-linear", init_lora_weights=False)
     return peft.get_peft_model(model, lora)
 
@@ -40,24 +49,28 @@ def tiny_data(n: int = 6) -> list[Tokenized]:
     return data
 
 
-def run(d, grad_accum: int) -> tuple[list[float], dict]:
-    model = tiny_lora()
-    losses = train_loop(
-        model, tiny_data(), d, steps=STEPS, grad_accum=grad_accum, lr=1e-2, warmup=1,
-        seed=0, log_every=STEPS,
-    )  # fmt: skip
+def run(d, grad_accum: int, *, fp32: bool = False, **kw) -> tuple[list[float], dict]:
+    """Train the tiny model. `fp32`: without bf16 autocast, whose rounding depends on
+    the shapes of a pass (so batched passes match unbatched ones only in fp32)."""
+    model = tiny_lora(checkpointing=kw.get("checkpoint_above", 0) > 0)
+    exact = mock.patch.object(torch, "autocast", return_value=contextlib.nullcontext())
+    with exact if fp32 else contextlib.nullcontext():
+        losses = train_loop(
+            model, tiny_data(), d, steps=STEPS, grad_accum=grad_accum, lr=1e-2, warmup=1,
+            seed=0, log_every=STEPS, **kw,
+        )  # fmt: skip
     weights = {k: v.detach().clone() for k, v in model.named_parameters() if v.requires_grad}
     return losses, weights
 
 
-def worker(rank: int, world: int, port: int, out: str) -> None:
+def worker(rank: int, world: int, port: int, out: str, grad_accum: int = 1, budget: int = 0):
     os.environ.update(
         RANK=str(rank), LOCAL_RANK=str(rank), WORLD_SIZE=str(world),
         MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port),
     )  # fmt: skip
     d = dist.setup(cpu=True)
     try:
-        losses, weights = run(d, grad_accum=1)
+        losses, weights = run(d, grad_accum=grad_accum, fp32=budget > 0, batch_tokens=budget)
         if d.main:
             torch.save({"losses": losses, "weights": weights}, out)
     finally:
@@ -81,6 +94,53 @@ def test_two_processes_match_one_with_double_accumulation(tmp_path: Path) -> Non
         assert torch.allclose(ddp["weights"][k], w, atol=1e-5), k
     start = dict(tiny_lora().named_parameters())
     assert any(not torch.equal(w, start[k]) for k, w in weights.items())  # it trained
+
+
+def same_training(a: tuple[list[float], dict], b: tuple[list[float], dict]) -> None:
+    assert a[0] == pytest.approx(b[0], rel=1e-4)
+    assert a[1].keys() == b[1].keys()
+    for k, w in a[1].items():
+        assert torch.allclose(b[1][k], w, atol=1e-5), k
+
+
+def test_micro_batches_fit_the_budget() -> None:
+    data = tiny_data(6)  # 20, 23, ..., 35 tokens
+    assert micro_batches(data, 0) == [[t] for t in data]
+    groups = micro_batches(data, 70)
+    assert sorted(len(t.input_ids) for g in groups for t in g) == [20, 23, 26, 29, 32, 35]
+    assert all(len(g) * len(g[0].input_ids) <= 70 for g in groups)
+    assert [len(g) for g in groups] == [2, 2, 2]  # 35 32 | 29 26 | 23 20
+    assert micro_batches(data, 10) == [[t] for t in sorted(data, key=lambda t: -len(t.input_ids))]
+
+
+def test_batched_and_partly_checkpointed_passes_train_alike() -> None:
+    """Grouping a step's examples into padded passes, or checkpointing only long passes,
+    changes the work, not the update."""
+    cpu = dist.Dist(cuda=False)
+    plain = run(cpu, grad_accum=3, fp32=True)
+    same_training(run(cpu, grad_accum=3, fp32=True, batch_tokens=70), plain)
+    same_training(run(cpu, grad_accum=3, fp32=True, checkpoint_above=25), plain)
+
+
+def test_set_checkpointing_flips_each_layer() -> None:
+    model = tiny_lora(checkpointing=True)
+    layers = [m for m in model.modules() if hasattr(m, "_gradient_checkpointing_func")]
+    assert layers
+    assert all(m.gradient_checkpointing for m in layers)
+    set_checkpointing(model, False)
+    assert not any(m.gradient_checkpointing for m in layers)
+    set_checkpointing(model, True)
+    assert all(m.gradient_checkpointing for m in layers)
+
+
+def test_two_processes_with_batched_passes(tmp_path: Path) -> None:
+    """Processes may make different numbers of passes per step (their examples group
+    differently); gradients still average once per step."""
+    out = tmp_path / "ddp.pt"
+    torch.multiprocessing.spawn(worker, args=(2, free_port(), str(out), 2, 60), nprocs=2)
+    ddp = torch.load(out)
+    one = run(dist.Dist(cuda=False), grad_accum=4, fp32=True)
+    same_training((ddp["losses"], ddp["weights"]), one)
 
 
 def test_dist_from_env(monkeypatch: pytest.MonkeyPatch) -> None:

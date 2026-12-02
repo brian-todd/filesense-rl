@@ -8,6 +8,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
+peft = pytest.importorskip("peft")
 
 from filesense_rl.env.agent import Answer, ToolCall  # noqa: E402
 from filesense_rl.render.chat import episode_example  # noqa: E402
@@ -68,6 +69,94 @@ def test_tokenized_labels_are_the_assistant_turns() -> None:
     assert runs[1].endswith("invoice 1\n<|im_end|>\n")
     assert "INVOICE" not in "".join(runs)
     assert "TASK" not in "".join(runs)
+
+
+def test_a_padded_batch_averages_its_examples_losses() -> None:
+    """Right-padded rows give each example's own loss, unchanged by the padding."""
+    model = tiny_model()
+    g = torch.Generator().manual_seed(3)
+    items = []
+    for n, lo in ((40, 10), (25, 5)):
+        ids = torch.randint(1, 97, (n,), generator=g).tolist()
+        items.append(tm.Tokenized(ids, [tm.IGNORE] * lo + ids[lo:]))
+    alone = [tm.assistant_loss(model, *tm.pad_batch([t], "cpu")) for t in items]
+    ids, labels = tm.pad_batch(items, "cpu")
+    assert ids.shape == (2, 40)
+    assert (labels[1, 25:] == tm.IGNORE).all()
+    got = tm.assistant_loss(model, ids, labels)
+    assert torch.allclose(got, sum(alone) / 2, atol=1e-5)
+    none = tm.Tokenized([1, 2, 3], [tm.IGNORE] * 3)  # nothing labeled
+    assert tm.assistant_loss(model, *tm.pad_batch([none], "cpu")).item() == 0.0
+
+
+def qwen_vision(store) -> Vision:
+    return Vision(tv.qwen_processor(), tv.QWEN_PAD, None, None, thumbs=store)
+
+
+def test_qwen35_thumbnail_expands_to_its_merged_patch_grid(tmp_path) -> None:
+    """Qwen's template writes the markers itself, so only the pad token repeats: once
+    per 2x2 block of 16-pixel patches (a 448x580 page: 28 x 36 patches -> 252)."""
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12")
+    v = qwen_vision(store)
+    n = v.soft_tokens(shas[0])
+    grid = v.inputs(shas)["image_grid_thw"]
+    assert n == int(grid[0].prod()) // 4 == 252
+    ids = [5, tv.QWEN_START, tv.QWEN_PAD, tv.QWEN_END, 6]
+    labels = [tm.IGNORE] * 4 + [6]
+    got, got_labels = v.expand(ids, labels, shas)
+    assert got == [5, tv.QWEN_START, *[tv.QWEN_PAD] * n, tv.QWEN_END, 6]
+    assert got_labels == [tm.IGNORE] * (n + 3) + [6]
+    assert set(v.inputs(shas)) == {"pixel_values", "image_grid_thw"}
+
+
+def test_qwen35_loss_sees_the_thumbnail(tmp_path) -> None:
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12")
+    v = qwen_vision(store)
+    model = tv.tiny_qwen35()
+    ids, labels = v.expand([5, tv.QWEN_START, tv.QWEN_PAD, tv.QWEN_END, 7, 8, 9],
+                           [tm.IGNORE] * 5 + [8, 9], shas)  # fmt: skip
+    x, y = torch.tensor([ids]), torch.tensor([labels])
+    images = v.inputs(shas)
+    got = tm.assistant_loss(model, x, y, images)
+    assert torch.isfinite(got)
+    with torch.no_grad():
+        blank = tm.assistant_loss(model, x, y)  # the image tokens, without the image
+    assert not torch.allclose(got, blank)
+    got.backward()
+
+
+@pytest.mark.parametrize("kind", ["gemma", "qwen35"])
+def test_a_padded_batch_with_thumbnails_matches_its_rows(kind: str, tmp_path) -> None:
+    """Rows with thumbnails batch together: each row's images and positions stay its own
+    (Qwen's multimodal positions, Gemma's soft tokens)."""
+    store, shas = tv.thumbs(tmp_path, "INVOICE\nTotal $12", "RECEIPT\nCafe")
+    if kind == "gemma":
+        v = Vision(tv.processor(), 90, 88, 89, thumbs=store)
+        model = tiny_gemma(image_token_id=90, boi_token_id=88, eoi_token_id=89)
+        slot = [90]
+    else:
+        v, model = qwen_vision(store), tv.tiny_qwen35()
+        slot = [tv.QWEN_START, tv.QWEN_PAD, tv.QWEN_END]
+    rows = []
+    for k, sha in enumerate(shas):
+        ids = [5 + k] * (3 + 4 * k) + slot + [7, 8, 9]
+        labels = [tm.IGNORE] * (len(ids) - 2) + [8, 9]
+        rows.append(tm.Tokenized(*v.expand(ids, labels, [sha]), (sha,)))
+    with torch.no_grad():
+        alone = [tm.assistant_loss(model, *tm.pad_batch([t], "cpu"), v.inputs(t.images))
+                 for t in rows]  # fmt: skip
+        together = tm.assistant_loss(model, *tm.pad_batch(rows, "cpu"), v.inputs(shas))
+    assert torch.allclose(together, sum(alone) / 2, atol=1e-5)
+
+
+def test_lora_reaches_qwen35_linear_attention_not_vision() -> None:
+    model = tv.tiny_qwen35()
+    lora = peft.get_peft_model(model, peft.LoraConfig(r=2, target_modules=tm.lora_targets(model)))
+    adapted = {n.split(".lora_A")[0] for n, _ in lora.named_parameters() if ".lora_A" in n}
+    assert any(n.endswith("linear_attn.in_proj_qkv") for n in adapted)
+    assert any(n.endswith("linear_attn.out_proj") for n in adapted)
+    assert any(n.endswith("self_attn.q_proj") for n in adapted)
+    assert not any(".visual." in n for n in adapted)
 
 
 def labeled_runs(t, tok) -> list[str]:
