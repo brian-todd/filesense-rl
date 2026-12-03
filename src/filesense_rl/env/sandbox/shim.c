@@ -14,11 +14,12 @@
  *   - untouched files (kernel ctime <= MAT_END) report the spec ctime stored
  *     in the user.filesense.ctime xattr (or mtime, if there is none);
  *   - sparse regular files report fully allocated blocks, and directories
- *     report 4096 bytes like ext4, so du / ls -s / stat look normal.
+ *     (every one, not only the tree's) report 4096 bytes like ext4, so
+ *     du / ls -s / stat look normal and the same on any host.
  *
  * Environment: FILESENSE_OFFSET_S (whole seconds), FILESENSE_MAT_END_NS, and
- * FILESENSE_TREE_DEV. File fixups apply only to the tree's filesystem, so system
- * files keep their fixed image timestamps instead of drifting with the offset.
+ * FILESENSE_TREE_DEV. Time and block fixups apply only to the tree's filesystem, so
+ * system files keep their fixed image timestamps instead of drifting with the offset.
  * Without the variables the shim only applies the block and directory-size fixups.
  *
  * Only display changes; verifiers read raw disk state without the shim.
@@ -114,13 +115,15 @@ struct view {
 
 static void fix_view(struct view *v, const struct where *w) {
     init();
-    if (g_tree_dev >= 0 && v->dev != g_tree_dev) return; /* not the tree: leave as is */
-    if (S_ISREG(v->mode) && v->size > v->blocks * 512)
-        v->blocks = ((v->size + 4095) / 4096) * 8;
+    /* Every directory, the tree's or the image's (`..` of home is /home): its size
+     * otherwise depends on the host's Docker storage (8 bytes on btrfs, 4096 on ext4). */
     if (S_ISDIR(v->mode)) {
         v->size = 4096;
         v->blocks = 8;
     }
+    if (g_tree_dev >= 0 && v->dev != g_tree_dev) return; /* not the tree: leave as is */
+    if (S_ISREG(v->mode) && v->size > v->blocks * 512)
+        v->blocks = ((v->size + 4095) / 4096) * 8;
     int64_t off = g_offset_s * NS_PER_S;
     int untouched = v->ctime <= g_mat_end_ns;
     v->atime -= off;

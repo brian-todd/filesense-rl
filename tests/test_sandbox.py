@@ -182,7 +182,13 @@ def test_command_exit_codes_pass_through(sb: DockerSandbox) -> None:
 def test_shim_leaves_files_outside_the_tree_alone(sb: DockerSandbox) -> None:
     # Shifting system files would make their dates drift as real time passes.
     cmd = ["stat", "-c", "%Y %Z %s", "/etc/passwd", "/home", "/usr/bin"]
-    assert sb.run(cmd).stdout == sb.run(cmd, shim=False).stdout
+    got, raw = sb.run(cmd).stdout.splitlines(), sb.run(cmd, shim=False).stdout.splitlines()
+    assert got[0] == raw[0]
+    # Every directory reports 4096 bytes, so `ls -la ~` (whose `..` is /home) reads the
+    # same whatever filesystem the host's Docker stores images on.
+    for g, r in zip(got[1:], raw[1:], strict=True):
+        assert g.split()[:2] == r.split()[:2]
+        assert g.split()[2] == b"4096"
 
 
 def test_tree_root_mtime_is_spec_now(sb: DockerSandbox) -> None:

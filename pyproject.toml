@@ -60,9 +60,10 @@ train = [
     "trl>=1.19.0",
 ]
 
-# train/ and eval/ need the optional train group; CI type-checks them without it.
+# train/, eval/, and the tests of them need the optional train group; CI type-checks
+# them without it.
 [[tool.ty.overrides]]
-include = ["train/**", "eval/**"]
+include = ["train/**", "eval/**", "tests/test_train_*.py", "tests/vision.py"]
 
 [tool.ty.overrides.rules]
 import-not-found = "ignore"
