@@ -6,6 +6,52 @@ produces both supervised (SFT) data and the RL environment. See [DESIGN.md](DESI
 
 **Status:** early development. This is a non-commercial research project.
 
+## How it works
+
+```mermaid
+flowchart TD
+    seed["Seed + config"] --> gen["Tree generator<br/>persona → life events → labeled files → noise"]
+    gen --> spec["TreeSpec<br/>every file + its hidden labels"]
+    spec --> tasks["Task builder, families A–M<br/>instruction + answer key"]
+
+    subgraph env["Environment"]
+        sandbox["Docker sandbox<br/>tree on a tmpfs, real GNU tools, peek"]
+        verify["Verifiers<br/>final tree and answer vs. the key"]
+        sandbox --> verify
+    end
+
+    tasks --> oracle["Oracle and reference solvers"]
+    oracle --> sandbox
+    verify -->|"passing trajectories,<br/>after the leak check"| sft["SFT data"]
+    sft --> sfttrain["SFT: LoRA on Qwen3.5-0.8B"]
+    sfttrain --> grpo["GRPO on one-shot tasks"]
+    tasks --> grpo
+    grpo -->|"the model's scripts"| sandbox
+    verify -->|"reward"| grpo
+    grpo --> evalsets["Eval on held-out seeds<br/>and an unseen naming style"]
+```
+
+1. **Generate a tree.** A seed picks a persona (student, developer, or photographer) whose
+   timeline of life events (trips, jobs, tax years, photo shoots, ...) creates files. Each file
+   is labeled when it is made: which event it belongs to, what kind of document it is, how
+   sensitive it is, and whether it is safe to delete. Noise then makes the tree realistic:
+   meaningless names, "(1)" copies, reset dates. The result is a `TreeSpec`, the ground truth.
+2. **Build tasks.** Thirteen families, each with an answer key computed from the spec. A–F are
+   one-shot: the model sees a listing and replies with one bash script ("free 2 GB of old
+   logs"). G–L ask about content ("which files are from my trip to Lima?"), and M asks for a
+   sensible reorganization; both are tool episodes where the model explores with `ls`, `find`,
+   `stat`, and `peek` (a file's text or thumbnail, on a budget).
+3. **Run and verify.** Every attempt runs in a fresh, network-less container holding the tree.
+   A verifier compares the final tree and answer with the key. Destructive mistakes (losing a
+   file, touching `.ssh/`) score −1, worse than doing nothing; peeks and commands cost a little.
+4. **SFT.** Scripted oracles solve every task. Trajectories are kept only if the verifier passes
+   them and a leak check confirms they claim nothing the episode didn't show, so the model
+   learns to reason from evidence rather than recite hidden labels.
+5. **GRPO.** The fine-tuned model writes scripts for one-shot tasks; each runs in its own
+   sandbox, and the verifier's score is the reward.
+6. **Eval** on task sets with their own seeds, including a file-naming style never seen in
+   training.
+
 ## Development
 
 ```sh
