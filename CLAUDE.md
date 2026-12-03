@@ -1,7 +1,8 @@
 # FileSense — working rules
 
-PLAN.md is the design source of truth: schemas, repo layout, build phases, acceptance criteria.
-Read it before starting a phase. If the code and PLAN.md disagree, stop and ask.
+DESIGN.md records how the system works, why, what has been measured, and the roadmap.
+Read it before starting new work, and keep it current: record each decision (with its date and
+reason) and each measured result there. If the code and DESIGN.md disagree, stop and ask.
 
 ## Core rules
 
@@ -11,11 +12,11 @@ Read it before starting a phase. If the code and PLAN.md disagree, stop and ask.
 - **Deterministic by seed.** Same config + seed → identical spec hash, tasks, and answer keys.
   No unseeded randomness, no wall-clock time, no dict/set-order dependence in outputs.
   LLM calls are cached on disk keyed by hash(prompt, model).
-- **Schemas are contracts.** Models live in `src/filesense_rl/schema/` as described in PLAN.md.
+- **Schemas are contracts.** Models live in `src/filesense_rl/schema/`.
   Never change a schema silently: propose the change and get approval first.
-- **Tests gate every phase.** A phase is done only when its acceptance criteria pass as
+- **Tests gate the work.** A feature is done only when its acceptance criteria pass as
   automated tests. Run `uv run ruff check`, `uv run ruff format --check`, `uv run ty check`,
-  and `uv run pytest` before every commit. Before marking a phase done, also run
+  and `uv run pytest` before every commit. Before calling a milestone done, also run
   `uv run pytest -m slow` (long acceptance runs; local only, CI stays minimal).
 - **Destructive mistakes cost more than unfinished work** — in rewards, and in how you work.
 
@@ -32,6 +33,7 @@ Read it before starting a phase. If the code and PLAN.md disagree, stop and ask.
 
 ## Working conventions
 
-- Use `uv` for everything (`uv add`, `uv run`). Ask before adding a dependency PLAN.md doesn't name.
+- Use `uv` for everything (`uv add`, `uv run`). Ask before adding a dependency
+  not already in pyproject.toml.
 - Small commits, one logical step each.
 - No network access except installing packages.

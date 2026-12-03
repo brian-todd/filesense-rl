@@ -1,4 +1,4 @@
-"""Train / held-out splits (PLAN.md, Open decisions).
+"""Train / held-out splits (DESIGN.md, Decisions).
 
 The held-out split is a naming style no training data uses: trees whose persona names
 files in kebab-case. Eval reports in-distribution and held-out scores apart, to see

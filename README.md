@@ -2,7 +2,7 @@
 
 FileSense generates synthetic personal filesystems with hidden ground truth, then trains a small
 language model to answer questions about them and reorganize them from metadata. One generator
-produces both supervised (SFT) data and the RL environment. See [PLAN.md](PLAN.md) for the design.
+produces both supervised (SFT) data and the RL environment. See [DESIGN.md](DESIGN.md) for the design.
 
 **Status:** early development. This is a non-commercial research project.
 
@@ -40,7 +40,7 @@ leak check finds nothing:
 uv run filesense sft build --seed 0   # ~10,900 tasks -> /data/projects/filesense-rl/sft/...
 ```
 
-Training and eval (Phase 9) need the optional `train` group (torch, transformers, peft,
+Training and eval need the optional `train` group (torch, transformers, peft,
 bitsandbytes, TRL), a GPU, and Docker. Weights and checkpoints go to the data root:
 
 ```sh
@@ -48,7 +48,7 @@ uv sync --group train
 uv run python -m train.sft --max-steps 200            # LoRA SFT on an sft build (--no-thinking drops rationales)
 uv run python -m train.grpo --adapter <sft adapter>   # GRPO on one-shot tasks, sandbox reward
 uv run filesense eval --tasks <task set> ... --adapter <adapter>   # accuracy per family, by peeks
-uv run python -m train.small --eval-limit 13           # the whole small config on a 0.5B model
+uv run python -m train.small --eval-limit 13           # base eval, SFT, eval, GRPO, eval
 uv run python -m train.push --run <run> --repo <user>/<name>   # Hub folder + model card; --push uploads
 ```
 

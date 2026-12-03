@@ -71,7 +71,7 @@ def test_clean_trajectory_passes(case: tuple[TaskRecord, str]) -> None:
 
 
 def test_unseen_event_name_is_caught(case: tuple[TaskRecord, str]) -> None:
-    """PLAN.md's example: an event name that appears nowhere in the metadata."""
+    """The classic leak: an event name that appears nowhere in the metadata."""
     r, fact = case
     ex = example(r, [Answer("done", f"These files are from {fact}.")], [])
     found = leaks(ex, r.spec, VOCAB)

@@ -5,7 +5,7 @@ confirmation Kyoto, from my 2026 trip to Kyoto") and returns the files it would 
 equally good; a query scores the share of them that are its targets (none = 0).
 
 `LexicalFinder` is the deterministic stand-in used until a model evaluator exists
-(PLAN.md: the frozen base model, from Phase 9). It searches every visible path at once,
+(DESIGN.md: a frozen copy of the base model). It searches every visible path at once,
 the way `find` would, and scores a file by the query words its path carries (its folders'
 names and its own). Words are weighted by how rare they are among the tree's names: a word
 in every photo's folder says little, "Kyoto" says a lot, and a query word no name carries

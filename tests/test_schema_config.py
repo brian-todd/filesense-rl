@@ -1,4 +1,4 @@
-"""GenConfig: defaults mirror PLAN.md's YAML, and bad values are rejected."""
+"""GenConfig: the defaults are pinned, and bad values are rejected."""
 
 from typing import Any
 
@@ -8,7 +8,7 @@ from pydantic import BaseModel, ValidationError
 from filesense_rl.schema import GenConfig, NoiseConfig, TreeConfig, WorldConfig
 
 
-def test_defaults_match_the_plan() -> None:
+def test_defaults_are_pinned() -> None:
     cfg = GenConfig()
     assert cfg.world.archetypes == ["student", "developer", "photographer"]
     assert cfg.world.persona_source == "templates"

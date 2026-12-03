@@ -10,7 +10,7 @@ from filesense_rl.schema.base import SpecModel
 
 
 class EnvConfig(SpecModel):
-    """Mirrors the `env:` section of the YAML config (PLAN.md "Configuration")."""
+    """The environment's settings: observation, sandbox, limits, and read mode."""
 
     observation: Literal["listing", "tools"] = "tools"
     sandbox: Literal["docker", "bwrap"] = "docker"

@@ -2,7 +2,7 @@
 
 It reads only what the model sees without peeking: the instruction and each file's path
 and mtime (never labels, events, or content). It is the baseline a model has to beat by
-peeking, and its score is recorded in PLAN.md.
+peeking, and its score is recorded in DESIGN.md.
 """
 
 from __future__ import annotations

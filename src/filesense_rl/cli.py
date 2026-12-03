@@ -9,8 +9,6 @@ from pathlib import Path
 
 from filesense_rl import __version__
 
-# Subcommands not built yet, mapped to the PLAN.md phase that delivers them.
-_PENDING: dict[str, tuple[str, int]] = {}
 _ORDER = ["gen", "materialize", "sandbox", "tasks", "content", "sft", "eval"]
 
 
@@ -430,9 +428,6 @@ def build_parser() -> argparse.ArgumentParser:
             p = sub.add_parser(name, help=help_text, description=help_text, add_help=False)
             p.add_argument("rest", nargs=argparse.REMAINDER, help="eval/report.py arguments")
             p.set_defaults(func=_cmd_eval)
-        else:
-            help_text = _PENDING[name][0]
-            sub.add_parser(name, help=help_text, description=help_text)
 
     return parser
 
@@ -443,12 +438,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_eval(argparse.Namespace(rest=argv[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
-
-    if args.command in _PENDING:
-        phase = _PENDING[args.command][1]
-        msg = f"filesense {args.command}: not implemented yet (PLAN.md phase {phase})"
-        print(msg, file=sys.stderr)
-        return 2
 
     return args.func(args)
 

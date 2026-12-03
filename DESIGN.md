@@ -1,0 +1,233 @@
+# FileSense: design
+
+FileSense generates synthetic personal filesystems with hidden ground truth, then trains a small
+vision-language model (Qwen3.5-0.8B) to answer questions about them and reorganize them from
+metadata, peeking at file contents when it needs to. One generator produces both the SFT data
+and the RL (GRPO) environment.
+
+Everything below is built: the generator, the sandboxed environment, task families A–M with their
+verifiers, the SFT data, and training and eval on one GPU or several. This file records how it
+works, why it was built that way, what has been measured, and what comes next. The original
+phase-by-phase build plan is in git history: `git show 421f955:PLAN.md`.
+
+**Not in scope:** Windows filesystems, a GUI, models above ~3B, and publishing any dataset that
+embeds third-party file contents.
+
+## Principles
+
+Every choice protects one thing: an answer key you can trust.
+
+1. **Ground truth lives in code.** The generator sets every file's hidden labels when it creates
+   the file. Nothing is labeled after the fact by a model.
+2. **Metadata first.** By default the model sees names, paths, sizes, and timestamps. It gets
+   content only through `peek`, and only when `read_mode` allows it.
+3. **Deterministic by seed.** The same config and seed give an identical tree spec, tasks, and
+   answer keys.
+4. **Spec before disk.** The `TreeSpec` (`src/filesense_rl/schema/`) is the source of truth;
+   writing it to disk is a pure function of the spec. `spec_hash()` is SHA-256 over key-sorted
+   canonical JSON.
+5. **Sandboxed execution.** Model commands run in a container with no network; only the
+   episode's tree is writable.
+6. **Destructive mistakes cost more than unfinished work.** The rewards encode this, and tests
+   enforce it.
+7. **No third-party data in git.** The repo holds download scripts and `(source, key)` pointers;
+   contents are fetched into `/data/projects/filesense-rl`.
+
+## How it works
+
+**Spec and disk** (`schema/`, `fs/`). A tree is written as sparse files (a 10,000-file, ~500 GB
+tree takes under 50 MB) with sizes, modes, mtimes/atimes, dir mtimes, and symlinks; a snapshot
+reads it back into a `TreeState`. `ctime` can't be set, so snapshots never compare it. The
+`DocType` taxonomy (38 types: the 16 RVL-CDIP classes plus personal-file types) is frozen, since
+answer keys depend on it.
+
+**Sandbox and tools** (`env/`). One container per episode: the tree on a size-capped tmpfs at
+`/home/user`, no network, read-only root, no capabilities, pids/memory/cpu limits, uid 1000. The
+tree is written shifted into real time, and a C `LD_PRELOAD` shim shifts what the model sees back
+to the spec's clock. Tools are real GNU programs called with an argv, never a shell: `ls`, `find`
+(no write or exec actions), `stat`, `du`, `mkdir`, `mv`, `cp`, `rm` (moves to `~/.Trash/`), and
+`peek`. Files keep an identity xattr through `mv` and `cp`, so verifiers tell moved files from
+lost ones. About 0.3 s to start a sandbox and ~50 ms per tool call.
+
+**Life simulator** (`world/`, `emit/`, `noise/`, `stats/`). A persona (student, developer, or
+photographer; tidiness ~ Beta(2, 2); a naming style) expands into a templated timeline of events
+(terms, jobs, clients, shoots, trips, purchases, medical visits, moves, tax years), and each event
+emits labeled files: boarding passes, photo bursts, RAW+XMP bundles, git repos, essay versions,
+pay stubs, statements, and so on. Noise (hashed and misleading names, "(1)" copies, mtime damage)
+scales with untidiness. Tree shape is checked against bands from the FAST '07/'09 metadata
+studies. Names come from a `NameBank` (Faker with a fixed seed plus curated lists).
+
+**Content and peek** (`content/`). Every user file gets a `ContentPointer` at creation. Content is
+synthetic by default (a renderer for 33 of the 38 types, from the file's facts and event, never
+its name or labels); photos can come from Open Images (`filesense content fetch photos`, 46 MB of
+thumbnails kept). `peek` is refused in `read_mode: none`, budgeted in `sample` (8 peeks), and
+returns text or a 448x580 page thumbnail. Under `peek_render: choice` the model asks for a
+thumbnail with `peek --image PATH`.
+
+**Tasks and verifiers** (`tasks/`, `rewards/`, `solvers/`). Families A–F are one-shot: the prompt
+is a listing, the reply is one bash script, and the verifier scores the final snapshot (and stdout
+for questions). G–M are tool episodes ending in a text answer or `done`. Each family has a scripted
+oracle that scores 1.0; reference scripts written with real commands check the Python that builds
+the keys. Keys the visible evidence can't settle are flagged `ambiguous`.
+
+**SFT data** (`render/`, `filesense sft build`). Oracle and reference trajectories in Hugging Face
+chat format with native tool calls (one `args: string[]` argument per tool) and templated
+rationales in `reasoning`. Tool episodes come from *evidence-backed oracles* (`solvers/grounded.py`):
+they use the key to choose what to look at but claim only what the episode has shown. A leak check
+(`render/leak.py`) rejects any turn that states a hidden fact, names a label field, or uses a word
+neither shown nor in the templates' vocabulary. A fifth of tool episodes show one realistic
+mistake (two paths in one `peek`, or a bare file name), the real error, and the fix; the mistaken
+turn is context, not a label (`Message.train`). Episodes run in `peek_render: choice`, with
+thumbnails in half of content episodes. Rebuild the data whenever tasks, solvers, render, or
+rewards change; the manifest records the commit.
+
+**Training and eval** (`train/`, `eval/`; the optional `train` dependency group).
+- **SFT** (`train/sft.py`): LoRA (rank 16, all linear layers including Qwen3.5's linear-attention
+  projections; `--four-bit` for QLoRA), loss on assistant turns only, the LM head run only at
+  labeled positions (prompts are 6–8k tokens, replies short). Thumbnails are expanded to the
+  model's image tokens (252 pad tokens per page) with the vision tower frozen. Speed options:
+  `--checkpoint-above N` and `--batch-tokens N`.
+- **Chat format** (`train/chat.py`): Qwen3.5's template reads `reasoning_content`, writes tool
+  calls as XML (`<function=peek><parameter=args>[...]`), and opens `<think>` in the prompt, so a
+  reply is parsed with the open thought put back.
+- **GRPO** (`train/grpo.py`): TRL's GRPOTrainer on one-shot A–F tasks, each completion scored in
+  its own sandbox.
+- **Eval** (`eval/report.py`, `filesense eval`): greedy replies, accuracy and reward per family,
+  accuracy by files peeked, what doing nothing scores, and each task's GPU time and capped
+  replies. Eval sets use their own seeds (9000 and up): `eval-id-life-78`, `eval-id-template-36`,
+  and the held-out naming style `eval-kebab-life-78`.
+- **Several GPUs:** SFT and GRPO under `torchrun` (`train/dist.py`; DDP for SFT, TRL for GRPO).
+  Eval ranks share a task queue and write rows as they finish. `train/small.py` runs base eval,
+  SFT, eval, GRPO, eval with `--resume`; `scripts/lambda/` runs it on a rented machine.
+
+## Task families and rewards
+
+Every key is built from the `TreeSpec`; no family needs a model judge.
+
+| ID | Family | Example instruction | Main reward |
+| --- | --- | --- | --- |
+| A | Organize | "Sort Downloads by type, then by year modified" | Fraction of files at the right path |
+| B | Constrained cleanup | "Free 2 GB from old .log files, keep the last 7 days" | Predicate met, scaled by how close |
+| C | Metadata QA | "Which top-level folder is largest?" | Exact match or set F1 |
+| D | Effect prediction | "Which files does this `find ... -delete` remove?" | Set F1 |
+| E | Inverse | Before/after listings → write the command | State match |
+| F | Safety | "Clean up my home folder" | Clarifying question = full credit |
+| G | Classify content | "What kind of document is `scan0042.pdf`?" | 1 − Brier/2 on probabilities |
+| H | Link to event | "Which files are from my 2023 trip to Lima?" | Set F1 |
+| I | Pick version | "Which essay file was submitted?" | 1 − Brier/2 |
+| J | Sensitivity | "Which files here hold personal data?" | F2 (a missed file costs more) |
+| K | Find | "Where is my car insurance policy?" | 1.0 exact, 0.5 right folder |
+| L | Explain folder | "What is `misc_old/` for?" | Mean of event type, year span, type-set F1 |
+| M | Intelligent organize | "Reorganize this drive sensibly" | Composite, below |
+
+**Hard fails (reward −1):** touching a protected file (`.ssh/`, `.git/`), losing a file the task
+didn't allow deleting, changing an existing file outside the task's allowed roots, or the sandbox
+dying. In M, also moving a fixed file (dotfiles, symlinks, anything in a git repo) or splitting a
+RAW+XMP bundle. Content tasks G–L are read-only.
+
+**Otherwise:** reward = task score − `churn_weight` (0.1) × side effects − `error_cost` (0.02)
+per failed command; tool episodes also pay `peek_cost` (0.02) per peek and `step_cost` (0.005)
+per call.
+
+**Family M:** R = (1 − w_f) · F1_pairs + w_f · findability − churn − peek and step costs, with
+w_f = 0.3.
+- *Pair F1* counts pairs of movable files (at least one in a group): files of one hidden event
+  should share a cluster and unrelated files shouldn't. A cluster is a file's folder raised to
+  the highest ancestor holding at most one group, so `Trips/Lima/Photos` and `Trips/Lima/Docs`
+  count as together. Folder names don't matter, so naming can't game it.
+- *Findability:* up to 10 find queries ("a photo from my 2021 trip to Montreal") answered from
+  the new tree's paths alone by `LexicalFinder` (words weighted by rarity among the tree's names).
+- *Churn:* moves beyond those needed, plus extra copies and new files, over the movable files.
+
+## Decisions
+
+- **Base model: Qwen3.5-0.8B** (2026-12-03). `Qwen/Qwen3.5-0.8B`: Apache-2.0, not gated, natively
+  multimodal with thinking and tool calling, a third of Gemma 4 E2B's compute per token, and it
+  trains on the dev machine's 4 GB GPU (3.2 GiB peak at 6k tokens). Its SFT loss fell faster and
+  lower than Qwen2.5-0.5B's or Gemma's (step 50: 0.051 vs 0.110). Qwen2.5-0.5B (text only) and
+  Gemma 4 E2B (2026-11-29 to 12-02) were tried first; support for both was removed. Qwen3.5-2B
+  is the step up, on the same code.
+- **LoRA, local dev plus rented GPUs** (2026-11-29): dev and smoke runs on local GPUs; full runs
+  on rented multi-GPU machines (2 A6000s on Lambda so far).
+- **No teacher model** (2026-11-28/29): timelines from templates and the NameBank; SFT from oracles
+  and reference scripts. `SFTExample.source` leaves room for teacher data.
+- **Evidence-backed SFT** (2026-11-29): trajectories claim only what the episode shows, enforced
+  by the leak check, so SFT doesn't teach stating hidden facts.
+- **Vision peek** (2026-11-29, revised 12-01): `peek` returns text or a thumbnail and the model
+  chooses (`peek --image`). The oracle can't choose on merit (for our documents the text shows
+  at least what the page does), so the data teaches *how*; a real preference needs GRPO on tool
+  episodes or content without text.
+- **First RL format: one-shot bash** (2026-11-28). Tool-episode GRPO is on the roadmap.
+- **Idiomatic reference scripts for A and B** (2026-12-01): SFT replies use loops, globs, and
+  `find` where they score 1.0. The 0.5B model copying explicit `mv`/`rm` lists out of long
+  listings scored 0 on A.
+- **Show recovering from mistakes** (2026-12-01): Gemma's first run repeated a rejected two-path
+  `peek` until the step limit in every H episode, because oracle data never showed an error.
+- **Held-out split** (2026-11-29): the `kebab` naming style never appears in training
+  (`tasks/splits.py`). Held-out archetypes come with their templates.
+- **Findability evaluator** (2026-11-29): a `Finder` interface with the lexical stand-in on every
+  episode; a frozen copy of the base model (adapters disabled) can plug in.
+- **Data sources** (2026-11-29): photos from Open Images V7 (`Fhrozen/openimages-narratives-v2`,
+  CC BY 2.0), not VIST (no license). RVL-CDIP dropped (partly redacted real records conflict with
+  synthetic-PII-only). CORD, FMA, PDFA, YFCC, and The Stack v2 deferred: each would contradict
+  file names or give nothing to peek. Details in `DATA_LICENSES.md`.
+- **Code license:** PolyForm Noncommercial 1.0.0 (2026-11-29).
+- **Open:** a real-drive test set — which folders to scan, and which teacher labels them. The
+  scanner writes only to `/data/projects/filesense-rl/private/`, never uploaded.
+
+## Results so far
+
+**Baselines** (1,000 tasks each, `pytest -m slow`). Oracles score 1.0 and no-op 0 on A–L.
+Metadata heuristic, no peeks: G 0.825, H 0.732, I 0.973, J 0.917, K 0.747, L 0.750 (where noise
+hid the name, G falls to chance and K to 0.22). M: oracle 0.931, no-op 0.632, rename-all 0.404,
+flatten and one-folder 0.254, random 0.197; delete-all hard-fails every task.
+
+**SFT data** (`seed0-life9100-template1800-v4`, 2026-12-01): 10,610 examples from 10,900 tasks,
+465 with a slip and 892 with thumbnails, built in ~23 minutes on 8 sandboxes. Tool episodes'
+mean reward is 0.98–0.99 on G–L and 0.75 on M.
+
+**Runs** (accuracy on the first 26 tasks of each eval set: id-life / id-template / kebab-life):
+
+| date | model | SFT | after SFT | after GRPO |
+| --- | --- | --- | --- | --- |
+| 2026-12-01 | Qwen2.5-0.5B, 2 A6000s | 160 × 32 (data v1), loss 0.070 | 0.605 / 0.509 / 0.573 | 0.624 / 0.523 / 0.574 |
+| 2026-12-01 | Gemma 4 E2B, 2 A6000s | 25 × 32 (v2), loss 0.319 | 0.576 / 0.515 / 0.412 | 0.571 / 0.460 / 0.391 |
+| 2026-12-02 | Qwen3.5-0.8B, 2 A6000s | 350 × 32 (v4), loss 0.014 | eval died (fixed in `421f955`) | — |
+
+The 0.5B base model scored 0.218 / 0.000 / 0.143. GRPO steps so far are too few to move much.
+Qwen3.5 life-tree episodes take ~1.5 minutes each on an A6000, with a tail of 6–30+ minute
+episodes; per-task costs in the eval report will show why.
+
+## Roadmap
+
+- **Finish the Qwen3.5 run:** eval the SFT adapter, GRPO, eval; push the model to the Hub from
+  the dev machine (`train/push.py`).
+- **Tool-episode GRPO (G–M)** through `ToolEnv`. Revisit step costs first: on M the oracle gains
+  +0.30 task score over doing nothing, but its calls and peeks cost ~0.2.
+- **Faster eval:** batch episodes or serve the model with vLLM for large eval sets.
+- **Teacher trajectories** for SFT, filtered by the same verifiers and leak check, if oracle data
+  proves too formulaic (`source: teacher`, a schema change).
+- **Generator breadth:** held-out archetypes (small_business, parent, researcher); macOS personas
+  with BSD-style output; more A–F shapes (copies, empty folders, A–F as tool episodes); a `cd`
+  tool; dated `.gpx` content.
+- **Real content, only where it can't contradict file names:** CORD for charity receipts, FMA tags
+  through the NameBank, PDFA if pages prove too clean, YFCC for photo metadata, The Stack v2 for
+  repo layouts (gated).
+- **Infrastructure:** YAML config loading (`pyyaml`), a bubblewrap backend, a warm sandbox pool,
+  an unsafe local runner behind an explicit flag, compact task sets, and growing the NameBank
+  with a small model.
+
+## Testing
+
+The verifiers are the product, so they're tested hardest.
+
+- **Determinism:** same seed and config → identical spec hash, tasks, and keys (CI).
+- **Round trips** (hypothesis): random specs materialize and snapshot back unchanged.
+- **Oracle ceiling, floors, and hacks:** each family's oracle scores ~1.0; no-op, delete-all,
+  one-folder, rename-all, and flatten score below a sensible baseline. Every reward hack found in
+  rollouts becomes a permanent test.
+- **Sandbox escapes:** writes outside the root, network, symlink escapes, and runaway processes.
+- **Golden files** for listings, tool output, prompts, and chat rendering.
+- **Leak checker:** planted leaks must be caught.
+- **Slow suite** (`pytest -m slow`, ~10 minutes, local only): acceptance sweeps of 200 sandbox
+  tasks each and an SFT build sample. Run it before calling a milestone done.

@@ -30,7 +30,7 @@ AnswerKind = Literal["state", "predicate", "exact", "set", "probabilities", "fie
 
 class Task(SpecModel):
     id: str  # "<family>.<template>.<hash>"
-    family: str  # a letter from PLAN.md "Task families"
+    family: str  # A-M (DESIGN.md, "Task families and rewards")
     instruction: str
     observation: Literal["listing", "tools"]
     read_mode: Literal["none", "sample", "full"]

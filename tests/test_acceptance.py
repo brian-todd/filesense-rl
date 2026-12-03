@@ -5,7 +5,7 @@ for the oracle. Phase 5 acceptance: peeked content matches each file's type for 
 content source in use, photo scenes fit their events, `peek` honors read_mode and the
 budget, and nothing is written until a peek. Phase 6 acceptance: on 1,000 content
 tasks the oracle scores 1.0, the no-op 0, and the metadata heuristic in between (its
-scores are printed for PLAN.md); ambiguous keys are flagged; and peeking settles the
+scores are printed for DESIGN.md); ambiguous keys are flagged; and peeking settles the
 G and I tasks it should. Phase 7 acceptance: on 1,000 family M tasks the oracle
 organization beats flatten and random on every task, and the hack suite (one giant
 folder, delete everything, rename all, moving what must stay) scores below the no-op;
