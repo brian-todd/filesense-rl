@@ -46,3 +46,21 @@ def test_transcript_of_an_episode_that_ran_out_of_steps() -> None:
     assert t["answer"] is None
     assert t["last_why"] == "Again."
     assert t["last_was_call"]
+
+
+def test_cost_of_a_task_and_the_reports_line() -> None:
+    gen = cast(Any, SimpleNamespace(counts=lambda: (12, 9000, 3)))
+    cost = report._cost(gen, (2, 1000, 1), 0.0)
+    assert (cost["replies"], cost["new_tokens"], cost["capped"]) == (10, 8000, 2)
+    rows = [{"set": "s", "task_id": "t1", "family": "G", "task_score": 1.0, "reward": 1.0,
+             "hard_fail": False, "peeks": 1, "steps": 3, "seconds": 120.0, "replies": 4,
+             "new_tokens": 400, "capped": 0},
+            {"set": "s", "task_id": "t2", "family": "G", "task_score": 0.0, "reward": 0.0,
+             "hard_fail": False, "peeks": 0, "steps": 40, "seconds": 1800.0, "replies": 41,
+             "new_tokens": 41000, "capped": 41}]  # fmt: skip
+    text = report.report(rows, "x")
+    assert "Time: 32 GPU-minutes; slowest: t2 (G, 30.0 min, 41 replies)" in text
+    assert "Replies cut off at the token limit: 41 of 45." in text
+    assert report._cost_lines([]) == []
+    old = {k: v for k, v in rows[0].items() if k not in ("seconds", "replies", "capped")}
+    assert "Time:" not in report.report([old], "x")  # rows from before costs were kept

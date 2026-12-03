@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -102,14 +103,15 @@ def local_device() -> str:
     return f"cuda:{from_env().local_rank}"
 
 
-def setup(*, cpu: bool = False) -> Dist:
+def setup(*, cpu: bool = False, timeout: timedelta | None = None) -> Dist:
     """Join the process group (NCCL on GPUs, gloo on CPU) when there is more than one
-    process, and pin this process to its GPU."""
+    process, and pin this process to its GPU. `timeout`: how long a collective waits for
+    the other processes (torch's default if None)."""
     d = from_env(cpu=cpu)
     if d.cuda:
         torch.cuda.set_device(d.local_rank)
     if d.world > 1 and not dist.is_initialized():
-        dist.init_process_group("nccl" if d.cuda else "gloo")
+        dist.init_process_group("nccl" if d.cuda else "gloo", timeout=timeout)
     return d
 
 

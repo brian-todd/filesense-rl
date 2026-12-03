@@ -16,6 +16,8 @@ Results go to --out as results.jsonl and report.md.
 
 On several GPUs, start it with torchrun (one process per GPU, --out required): the
 processes take tasks from a shared queue, and the first writes the merged report.
+Each process also appends its rows to rank-<n>.jsonl in --out as it goes (removed once
+merged), so a run that dies keeps what it finished.
 
     uv run torchrun --nproc-per-node 8 -m eval.report --tasks ... --out <dir>
 """
@@ -26,6 +28,8 @@ import argparse
 import json
 import time
 from collections import defaultdict
+from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 
 from filesense_rl.content.resolve import Content
@@ -48,6 +52,10 @@ from train.vision import vision_for
 EVAL_ROOT = Path("/data/projects/filesense-rl/eval")
 PEEK_BUCKETS = ((0, 0), (1, 1), (2, 2), (3, 4), (5, 8))
 TRANSCRIPT_CHARS = 2000  # of each tool result kept in a transcript
+# How long a finished process waits for the others at the end. Tasks are shared as
+# processes free up, but one long episode (40 steps of full-length replies: half an
+# hour) can still finish well after the rest; torch's default timeout is too short.
+GATHER_TIMEOUT = timedelta(hours=6)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -88,9 +96,12 @@ def evaluate(
     *,
     families: set[str] | None = None,
     transcripts: bool = False,
+    sink: Callable[[dict], None] | None = None,
 ) -> list[dict]:
     """This process's part of a task set. Processes take tasks from a shared queue as
-    they free up, tool episodes (the long ones) first."""
+    they free up, tool episodes (the long ones) first. `sink` gets each row as it is
+    scored. Each row has its cost: seconds, replies, tokens generated, and replies cut
+    off at the token limit."""
     d = d or Dist()
     records = load_task_set(task_dir)
     if families:
@@ -104,11 +115,20 @@ def evaluate(
     env = EnvConfig(peek_render="choice") if vision else EnvConfig()
     thumbs = vision.thumbs if vision else None
     rows: list[dict] = []
-    shot: list[tuple[TaskRecord, str]] = []  # one-shot replies, run together at the end
+    # One-shot replies (with their cost), run together at the end.
+    shot: list[tuple[TaskRecord, str, dict]] = []
+
+    def done(row: dict) -> None:
+        rows.append(row)
+        if sink is not None:
+            sink(row)
+
     while (k := queue.take()) < len(order):
         r = records[order[k]]
+        t, before = time.time(), gen.counts()
         if r.task.family not in EPISODES:
-            shot.append((r, gen.one_shot(one_shot_messages(r.task, r.spec))))
+            reply = gen.one_shot(one_shot_messages(r.task, r.spec))
+            shot.append((r, reply, _cost(gen, before, t)))
             continue
         prompt = episode_messages(r.task, r.spec, env.max_steps)
         policy = Recorder(gen.policy(prompt, tools_for(r.task.family), env.max_steps))
@@ -116,16 +136,26 @@ def evaluate(
                       thumbs=thumbs, image=image)  # fmt: skip
         row = _row(task_dir, r, e.score, peeks=e.peeks, steps=len(e.steps))
         row["image_peeks"] = sum(st.peeked and st.argv[:1] == [IMAGE_FLAG] for st in e.steps)
+        row |= _cost(gen, before, t)
         if transcripts:
             row["transcript"] = _transcript(e, policy.actions)
-        rows.append(row)
-    items = [(r.spec, r.key, reply) for r, reply in shot]
-    for (r, reply), e in zip(shot, run_many(items, workers=workers, image=image), strict=True):
-        row = _row(task_dir, r, e.score, peeks=0, steps=0)
+        done(row)
+    items = [(r.spec, r.key, reply) for r, reply, _ in shot]
+    runs = run_many(items, workers=workers, image=image)
+    for (r, reply, cost), e in zip(shot, runs, strict=True):
+        row = _row(task_dir, r, e.score, peeks=0, steps=0) | cost
         if transcripts:
             row["transcript"] = {"reply": reply}
-        rows.append(row)
+        done(row)
     return rows
+
+
+def _cost(gen: Generator, before: tuple[int, int, int], t: float) -> dict:
+    """What a task cost since `before` (gen.counts()) and time `t`: generation time
+    (and, for episodes, the tool calls)."""
+    replies, tokens, capped = (a - b for a, b in zip(gen.counts(), before, strict=True))
+    return {"seconds": round(time.time() - t, 1), "replies": replies,
+            "new_tokens": tokens, "capped": capped}  # fmt: skip
 
 
 def _transcript(e: AgentEpisode, actions: list[ToolCall | Answer]) -> dict:
@@ -206,13 +236,27 @@ def report(rows: list[dict], title: str) -> str:
             asked = sum(r.get("image_peeks", 0) for r in tool)
             lines += ["", f"Peeks that asked for a thumbnail: {asked} of "
                       f"{sum(r['peeks'] for r in tool)}."]  # fmt: skip
+        lines += _cost_lines(mine)
         lines.append("")
     return "\n".join(lines)
 
 
+def _cost_lines(rows: list[dict]) -> list[str]:
+    """Time, and replies cut off at the token limit (rows from before costs were kept
+    have none)."""
+    rows = [r for r in rows if "seconds" in r]
+    if not rows:
+        return []
+    slow = max(rows, key=lambda r: r["seconds"])
+    return ["", f"Time: {sum(r['seconds'] for r in rows) / 60:.0f} GPU-minutes; slowest: "
+            f"{slow['task_id']} ({slow['family']}, {slow['seconds'] / 60:.1f} min, "
+            f"{slow['replies']} replies). Replies cut off at the token limit: "
+            f"{sum(r['capped'] for r in rows)} of {sum(r['replies'] for r in rows)}."]  # fmt: skip
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    d = setup()
+    d = setup(timeout=GATHER_TIMEOUT)
     try:
         return _main(args, d)
     finally:
@@ -225,6 +269,9 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
     out = args.out or EVAL_ROOT / f"{label}-{time.strftime('%Y%m%d-%H%M%S')}"
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"output directory is not empty: {out}")
+    d.barrier()  # every process has checked before any writes its rows
+    out.mkdir(parents=True, exist_ok=True)
+    part = out / f"rank-{d.rank}.jsonl"
     tok = load_tokenizer(args.model)
     model = load_model(args.model, adapter=args.adapter, device=str(d.device))
     model.eval()
@@ -238,26 +285,31 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
     )
     t0 = time.time()
     rows: list[dict] = []
-    for task_dir in args.tasks:
-        fams = set(args.families.split(",")) if args.families else None
-        rows += evaluate(gen, task_dir, args.limit, args.workers, d, families=fams,
-                         transcripts=args.transcripts)  # fmt: skip
-        print(
-            f"[rank {d.rank}] {task_dir.name}: {len(rows)} tasks so far ({time.time() - t0:.0f}s)",
-            flush=True,
-        )
-    rows = [r for part in d.gather(rows) for r in part]
+    with part.open("a", encoding="utf-8") as fh:
+
+        def sink(row: dict) -> None:
+            fh.write(json.dumps(row, sort_keys=True, default=str) + "\n")
+            fh.flush()
+
+        for task_dir in args.tasks:
+            fams = set(args.families.split(",")) if args.families else None
+            rows += evaluate(gen, task_dir, args.limit, args.workers, d, families=fams,
+                             transcripts=args.transcripts, sink=sink)  # fmt: skip
+            print(f"[rank {d.rank}] {task_dir.name}: {len(rows)} tasks so far "
+                  f"({time.time() - t0:.0f}s)", flush=True)  # fmt: skip
+    rows = [r for p in d.gather(rows) for r in p]
     if not d.main:
         return 0
     order = {t.name: k for k, t in enumerate(args.tasks)}
     rows.sort(key=lambda r: (order[r["set"]], r["task_id"]))
-    out.mkdir(parents=True, exist_ok=True)
     with (out / "results.jsonl").open("w", encoding="utf-8") as fh:
         for r in rows:
             fh.write(json.dumps(r, sort_keys=True, default=str) + "\n")
     title = f"Eval: {args.model}" + (f" + {args.adapter.name}" if args.adapter else "")
     text = report(rows, title)
     (out / "report.md").write_text(text + "\n", encoding="utf-8")
+    for p in out.glob("rank-*.jsonl"):  # merged into results.jsonl
+        p.unlink()
     print(text)
     print(f"wrote {out}")
     return 0

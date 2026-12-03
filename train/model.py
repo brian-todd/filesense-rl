@@ -297,6 +297,11 @@ class Generator:
     max_prompt_tokens: int = 16384
     vision: Vision | None = None  # a vision model's thumbnails (None: peeks stay text)
     reasoning_key: str | None = field(init=False)
+    # Totals so far, for eval's per-task cost: replies, tokens generated, and replies
+    # that stopped at max_new_tokens (cut off rather than finished).
+    replies: int = field(default=0, init=False)
+    new_tokens: int = field(default=0, init=False)
+    capped: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
         self.reasoning_key = reasoning_field(chat_template(self.tok))
@@ -333,7 +338,14 @@ class Generator:
             pad_token_id=self.tok.pad_token_id,
             **kw,
         )
+        n = out.shape[1] - ids.shape[1]
+        self.replies, self.new_tokens = self.replies + 1, self.new_tokens + n
+        self.capped += n >= self.max_new_tokens
         return opened + str(self.tok.decode(out[0, ids.shape[1] :], skip_special_tokens=False))
+
+    def counts(self) -> tuple[int, int, int]:
+        """(replies, tokens generated, replies cut off at max_new_tokens) so far."""
+        return self.replies, self.new_tokens, self.capped
 
     def policy(
         self,

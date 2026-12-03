@@ -412,6 +412,11 @@ def test_generator_shows_the_episodes_thumbnails(gemma_tok, tmp_path, monkeypatc
     assert images == shas
     assert last == {"role": "tool", "content": [{"type": "text", "text": "(no output)"},
                                                 {"type": "image"}]}  # fmt: skip
+    replies, tokens, capped = gen.counts()  # eval's per-task cost
+    assert replies == 2
+    assert 2 <= tokens <= 6
+    assert capped <= 2
+    assert (tokens == 6) == (capped == 2)
 
 
 @pytest.fixture(scope="module")
