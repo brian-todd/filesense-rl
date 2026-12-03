@@ -95,7 +95,7 @@ print('torch', torch.__version__, 'CUDA', torch.version.cuda, torch.cuda.device_
     sg docker -c "$(command -v uv) run filesense sandbox build"
   fi
 
-  MODEL=${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}  # or Qwen/Qwen3.5-0.8B (1.8 GB), google/gemma-4-E2B-it (9.6 GB)
+  MODEL=${MODEL:-Qwen/Qwen3.5-0.8B}  # 1.8 GB; or Qwen/Qwen3.5-2B
   step "model weights ($MODEL)"
   uv run python -c "
 import sys

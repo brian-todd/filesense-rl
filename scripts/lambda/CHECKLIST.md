@@ -5,15 +5,14 @@ counts; shutting down from inside does not stop billing). Terminating deletes th
 instance's disk, so copy results back first, or keep the data root on a persistent
 filesystem. Everything not needing the GPUs is done before launch.
 
-`MODEL` picks the model for setup, the smoke test, and the run:
-`Qwen/Qwen2.5-0.5B-Instruct` (the default, text only), `Qwen/Qwen3.5-0.8B` (with image
-peeks; its linear-attention layers use flash-linear-attention's Triton kernels), or
-`google/gemma-4-E2B-it`. Use GPUs with at least 40 GB each for Gemma (A6000, L40S,
-A100, H100).
+The model is `Qwen/Qwen3.5-0.8B` (with image peeks; its linear-attention layers use
+flash-linear-attention's Triton kernels). `MODEL` overrides it for setup, the smoke
+test, and the run (e.g. `Qwen/Qwen3.5-2B`).
 
-Measured on 2 A6000s (2026-12-01, the 0.5B model): setup 5 min, smoke test 6 min, SFT
-~16k tokens/s, GRPO ~50 s/step, eval ~7 s per task per GPU. Gemma 4 E2B has about 4x the
-compute per token: size its run from its smoke test.
+Measured on 2 A6000s with Qwen3.5-0.8B (2026-12-02): SFT 350 steps of 32 examples in
+79 min; eval about 7 s per one-shot task and about 1.5 min per life-tree tool episode,
+with a tail of runaway episodes of 6-30+ min (so `EVAL_LIMIT=26` for a quick read).
+Setup took 5 min and the smoke test 6 min (with the earlier 0.5B model; GRPO ~50 s/step).
 
 ## 0. Before launch (dev machine)
 
@@ -52,7 +51,7 @@ git archive --format=tar HEAD | ssh lambda 'mkdir -p ~/filesense-rl && tar -x -C
 
 ```sh
 ssh lambda
-cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it bash scripts/lambda/setup.sh
+cd ~/filesense-rl && bash scripts/lambda/setup.sh
 ```
 
 Run it as `ubuntu`, never with `sudo`. It stops at the first failed check (driver, torch
@@ -75,25 +74,25 @@ with `nohup`, so they survive a dropped connection or a sleeping laptop; a local
 output with `tail -f` (Ctrl-c stops watching, not the run).
 
 ```sh
-ssh lambda 'cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it nohup bash scripts/lambda/smoke.sh <GPUs> > ~/smoke.out 2>&1 < /dev/null &'
+ssh lambda 'cd ~/filesense-rl && nohup bash scripts/lambda/smoke.sh <GPUs> > ~/smoke.out 2>&1 < /dev/null &'
 ssh lambda 'tail -f ~/smoke.out'                                              # ends with SMOKE OK
 ```
 
 Its SFT `tok/s`, GRPO `step_time`, and eval `tasks so far` times size the run.
 
-Optional, about 20 min for Gemma: SFT speed in four setups (10 steps each; see the
+Optional: SFT speed in four setups (10 steps each; see the
 script's header). Start the run with the fastest setup that didn't run out of memory,
 using the settings the header gives for it.
 
 ```sh
-ssh lambda 'cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it nohup bash scripts/lambda/sft_speed.sh > ~/speed.out 2>&1 < /dev/null &'
+ssh lambda 'cd ~/filesense-rl && nohup bash scripts/lambda/sft_speed.sh > ~/speed.out 2>&1 < /dev/null &'
 ssh lambda 'tail -f ~/speed.out'                                              # ends with SPEED DONE
 ```
 
 ## 6. The run (dev machine)
 
 ```sh
-ssh lambda 'cd ~/filesense-rl && MODEL=google/gemma-4-E2B-it SFT_STEPS=<n> GRPO_STEPS=<n> EVAL_LIMIT=<n> nohup bash scripts/lambda/run.sh > ~/run.out 2>&1 < /dev/null &'
+ssh lambda 'cd ~/filesense-rl && SFT_STEPS=<n> GRPO_STEPS=<n> EVAL_LIMIT=<n> nohup bash scripts/lambda/run.sh > ~/run.out 2>&1 < /dev/null &'
 ssh lambda 'tail -f ~/run.out'                                                # ends with RUN OK
 ```
 

@@ -15,7 +15,7 @@ def fake_run(root: Path) -> Path:
         (run / stage / "adapter_config.json").write_text("{}")
         (run / stage / "adapter_model.safetensors").write_bytes(b"\0" * 16)
     (run / "grpo" / "tokenizer.json").write_text("{}")
-    sft = {"model": "Qwen/Qwen2.5-0.5B-Instruct", "lora_r": 16, "steps": 160,
+    sft = {"model": "Qwen/Qwen3.5-0.8B", "lora_r": 16, "steps": 160,
            "examples_per_step": 32, "examples": 10281, "max_length": 16384, "lr": 2e-4,
            "first_loss": 1.2, "final_loss": 0.25, "processes": 2, "thinking": True}  # fmt: skip
     grpo = {"max_steps": 30, "num_generations": 4, "lr": 5e-6, "beta": 0.0, "processes": 2,
@@ -39,7 +39,7 @@ def test_folder_and_card(tmp_path: Path) -> None:
         "grpo_meta.json", "tokenizer.json", "train_meta.json",
     ]  # fmt: skip
     text = (out / "README.md").read_text()
-    assert text.startswith("---\nbase_model: Qwen/Qwen2.5-0.5B-Instruct\n")
+    assert text.startswith("---\nbase_model: Qwen/Qwen3.5-0.8B\n")
     assert "license_name: polyform-noncommercial-1.0.0" in text
     assert "160 steps of 32 examples" in text
     assert "on 2 GPU(s)" in text

@@ -1,6 +1,5 @@
-"""Test helpers for thumbnails in training: a Gemma image processor at a small token
-budget, Qwen3.5's image processor and a tiny random Qwen3.5, page thumbnails in a tmp
-ThumbStore, and an episode that peeks one."""
+"""Test helpers for thumbnails in training: Qwen3.5's image processor, a tiny random
+Qwen3.5, page thumbnails in a tmp ThumbStore, and an episode that peeks one."""
 
 from pathlib import Path
 from typing import Any
@@ -10,27 +9,17 @@ from filesense_rl.env.agent import Answer, ToolCall
 from filesense_rl.render.chat import episode_example
 from filesense_rl.schema import SFTExample, StepResult
 
-GEMMA = "google/gemma-4-E2B-it"
 QWEN35 = "Qwen/Qwen3.5-0.8B"
 # A tiny Qwen3.5's vision tokens (the real ones are past the tiny vocabulary).
 QWEN_START, QWEN_END, QWEN_PAD = 88, 89, 90
-BUDGET = 70  # soft tokens per image (the real default is 280)
 PROMPT = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "TASK"}]
 
 
-def processor() -> Any:
-    from transformers.models.gemma4 import Gemma4ImageProcessorPil
-
-    return Gemma4ImageProcessorPil(max_soft_tokens=BUDGET)
-
-
-def vision(tok: Any, store: ThumbStore) -> Any:
-    """A Vision with the tokenizer's image tokens and the small processor."""
+def vision(store: ThumbStore, image: int = QWEN_PAD) -> Any:
+    """A Vision with Qwen3.5's image processor and `image` as its pad token."""
     from train.vision import Vision
 
-    image, boi, eoi = (int(tok.convert_tokens_to_ids(t))
-                       for t in (tok.image_token, tok.boi_token, tok.eoi_token))  # fmt: skip
-    return Vision(processor(), image, boi, eoi, thumbs=store)
+    return Vision(processor(), image, thumbs=store)
 
 
 def thumbs(root: Path, *texts: str) -> tuple[ThumbStore, list[str]]:
@@ -56,7 +45,7 @@ def image_episode(shas: list[str], task: str = "G.x") -> SFTExample:
     )
 
 
-def qwen_processor() -> Any:
+def processor() -> Any:
     """Qwen3.5-0.8B's image processor settings (its preprocessor_config.json)."""
     from transformers.models.qwen2_vl import Qwen2VLImageProcessorPil
 
@@ -66,9 +55,15 @@ def qwen_processor() -> Any:
     )  # fmt: skip
 
 
-def tiny_qwen35(vocab: int = 97) -> Any:
+def tiny_qwen35(
+    vocab: int = 97,
+    start: int = QWEN_START,
+    end: int = QWEN_END,
+    pad: int = QWEN_PAD,
+    video: int = 91,
+) -> Any:
     """A tiny random Qwen3.5 (one linear-attention layer, one full; a small vision
-    encoder), on the CPU's reference kernels."""
+    encoder), on the CPU's reference kernels. `start`, `end`, `pad`, `video`: its vision tokens."""
     import torch
     import transformers
 
@@ -90,8 +85,8 @@ def tiny_qwen35(vocab: int = 97) -> Any:
         spatial_merge_size=2, temporal_patch_size=2, out_hidden_size=32,
     )  # fmt: skip
     cfg = transformers.Qwen3_5Config(
-        text_config=tc.to_dict(), vision_config=vc.to_dict(), image_token_id=QWEN_PAD,
-        video_token_id=91, vision_start_token_id=QWEN_START, vision_end_token_id=QWEN_END,
+        text_config=tc.to_dict(), vision_config=vc.to_dict(), image_token_id=pad,
+        video_token_id=video, vision_start_token_id=start, vision_end_token_id=end,
     )  # fmt: skip
     torch.manual_seed(0)
     return transformers.Qwen3_5ForConditionalGeneration(cfg).eval()

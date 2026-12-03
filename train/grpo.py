@@ -1,6 +1,6 @@
 """GRPO on one-shot bash tasks (A-F), rewarded by the sandbox verifiers.
 
-PLAN.md's first RL format: the model writes one bash script per task; each script runs
+The first RL format: the model writes one bash script per task; each script runs
 in its own sandbox and the verifier's reward is the RL reward (hard fails at -1). Tool
 episodes (G-M) come later. Run from the repository root, usually from an SFT adapter:
 
@@ -32,12 +32,12 @@ from filesense_rl.tasks.splits import SPLITS
 from .chat import open_thought, parse_reply
 from .dist import from_env, local_device, require_out
 from .model import load_model, load_tokenizer
-from .sft import CHECKPOINTS, SMALL_MODEL
+from .sft import BASE_MODEL, CHECKPOINTS
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="train.grpo", description=__doc__.split("\n\n")[0])
-    p.add_argument("--model", default=SMALL_MODEL)
+    p.add_argument("--model", default=BASE_MODEL)
     p.add_argument(
         "--thinking",
         action=argparse.BooleanOptionalAction,

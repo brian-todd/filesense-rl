@@ -31,12 +31,13 @@ content.
 Weights are downloaded into `/data/projects/filesense-rl/cache/hf` for training and eval,
 and never committed. Adapters trained from them carry the base model's license.
 
-- **Qwen2.5-0.5B-Instruct** ([`Qwen/Qwen2.5-0.5B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct)):
-  Apache-2.0. The 0.5B stand-in for Phase 9's small end-to-end config (text only).
-- **Gemma 4 E2B** ([`google/gemma-4-E2B-it`](https://huggingface.co/google/gemma-4-E2B-it)):
-  Apache-2.0, not gated. The base model for full runs: weights (9.6 GB) downloaded on
-  2026-12-01 into the data root's cache (`cache/hf`), never the repository; rented machines
-  download their own copy (`scripts/lambda/setup.sh`).
+- **Qwen3.5-0.8B** ([`Qwen/Qwen3.5-0.8B`](https://huggingface.co/Qwen/Qwen3.5-0.8B)):
+  Apache-2.0, not gated. The base model: weights (1.8 GB) downloaded on 2026-12-02 into
+  the data root's cache (`cache/hf`), never the repository; rented machines download
+  their own copy (`scripts/lambda/setup.sh`). Adapters pushed to the Hub name it as their
+  base model.
+- **Earlier runs** (no longer used): `Qwen/Qwen2.5-0.5B-Instruct` and
+  `google/gemma-4-E2B-it`, both Apache-2.0 (see DESIGN.md, Results so far).
 
 ## Dropped sources
 

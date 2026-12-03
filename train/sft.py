@@ -5,8 +5,8 @@ Run from the repository root (needs `uv sync --group train` and a GPU):
     uv run python -m train.sft --data /data/projects/filesense-rl/sft/<set> --max-steps 200
     uv run torchrun --nproc-per-node 8 -m train.sft --out <dir> ...   # one process per GPU
 
-Examples with image peeks are left out for text-only models (a vision model sees their
-thumbnails, from the content cache), and examples longer than --max-length tokens are
+The model sees image peeks' thumbnails (from the content cache; a text-only model
+passed as --model skips those examples), and examples longer than --max-length tokens are
 skipped (both counted in train_meta.json). Tokens are cached in
 the data root (train/tokcache.py), so only the first run on a dataset tokenizes. A step
 covers grad-accum x processes examples: each process sums gradients over its
@@ -42,13 +42,13 @@ from .vision import Vision, vision_for
 
 DEFAULT_DATA = Path("/data/projects/filesense-rl/sft/seed0-life9100-template1800-v4")
 CHECKPOINTS = Path("/data/projects/filesense-rl/checkpoints")
-SMALL_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
+BASE_MODEL = "Qwen/Qwen3.5-0.8B"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="train.sft", description=__doc__.split("\n\n")[0])
     p.add_argument("--data", type=Path, default=DEFAULT_DATA)
-    p.add_argument("--model", default=SMALL_MODEL)
+    p.add_argument("--model", default=BASE_MODEL)
     p.add_argument("--out", type=Path, help="adapter dir (default: checkpoints/sft-<time>)")
     p.add_argument(
         "--thinking",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The full 0.5B run on every GPU: base eval, SFT (about one epoch), eval, GRPO, eval,
+# The full run on every GPU: base eval, SFT (about one epoch), eval, GRPO, eval,
 # then summary.md. Start it detached with nohup (CHECKLIST.md). From the repository root:
 #
 #   bash scripts/lambda/run.sh [OUT]      # OUT: an earlier run's dir, to resume it
@@ -13,7 +13,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lambda/lib.sh
 
 DATA=/data/projects/filesense-rl
-MODEL=${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}  # or Qwen/Qwen3.5-0.8B, google/gemma-4-E2B-it
+MODEL=${MODEL:-Qwen/Qwen3.5-0.8B}  # or Qwen/Qwen3.5-2B
 if ! docker info >/dev/null 2>&1; then
   echo "Docker isn't usable as $USER: if setup added you to the docker group, log out (and" >&2
   echo "tmux kill-server), then log in again. See CHECKLIST.md, Troubleshooting." >&2

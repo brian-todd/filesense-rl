@@ -27,14 +27,7 @@ from transformers import (
 from filesense_rl.env.agent import Action, Answer, ToolCall
 from filesense_rl.schema import EnvConfig, SFTExample, StepResult
 
-from .chat import (
-    assistant_spans,
-    history,
-    model_messages,
-    open_thought,
-    parse_reply,
-    reasoning_field,
-)
+from .chat import assistant_spans, history, model_messages, open_thought, parse_reply
 
 if TYPE_CHECKING:
     from .vision import Vision
@@ -76,8 +69,8 @@ def load_model(
     device: str = "cuda",
 ) -> Any:
     """A causal LM in bf16 (or 4-bit), optionally with a trained adapter or fresh LoRA
-    layers (rank `lora_r`) on every linear projection. A vision model loads whole, with
-    its vision encoder (as AutoModelForImageTextToText: for Qwen3.5,
+    layers (rank `lora_r`) on the language model's projections. A vision model loads
+    whole, with its vision encoder (as AutoModelForImageTextToText: for Qwen3.5,
     AutoModelForCausalLM would load only the language model)."""
     kw: dict[str, Any] = {"dtype": torch.bfloat16, "cache_dir": HF_CACHE}
     if four_bit:
@@ -124,10 +117,9 @@ def load_model(
     return model
 
 
-# A multimodal model's language-model projections (Gemma 4: model.language_model.*);
-# its vision and audio encoders stay frozen without adapters.
-# The language model's attention and MLP projections; for Qwen3.5's linear-attention
-# layers, their input and output projections (in_proj_b and _a make one number per head).
+# A multimodal model's language-model projections (model.language_model.*): attention
+# and MLP, and for Qwen3.5's linear-attention layers their input and output projections
+# (in_proj_b and _a make one number per head). The vision encoder stays frozen.
 LM_PROJECTIONS = (
     r".*language_model.*\."
     r"(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|out_proj)"
@@ -142,9 +134,9 @@ def lora_targets(model: Any) -> str:
 
 
 def renderer(tok: PreTrainedTokenizerBase, *, thinking: bool = False):
-    """Render messages with the tokenizer's chat template. `thinking` turns on a
-    template's thinking mode (Gemma 4's `enable_thinking`; templates without one ignore
-    it), so rationales sit where the model's own thinking goes."""
+    """Render messages with the tokenizer's chat template. `thinking` turns on its
+    thinking mode (`enable_thinking`), so rationales sit where the model's own thinking
+    goes."""
 
     def render(msgs: list[dict[str, Any]], tools: list[dict[str, Any]] | None, gen: bool) -> str:
         out = tok.apply_chat_template(
@@ -181,9 +173,8 @@ def tokenize(
     """The example's tokens, labeled only inside assistant turns it trains on (not a
     demonstrated mistake: `train: false`). With `vision`, its thumbnails become image
     tokens (unlabeled); without, only their tool results' text."""
-    field = reasoning_field(chat_template(tok))
     images = vision is not None and bool(example.images)
-    msgs, tools = model_messages(example, thinking=thinking, field=field, images=images)
+    msgs, tools = model_messages(example, thinking=thinking, images=images)
     text, spans = assistant_spans(renderer(tok, thinking=thinking), msgs, tools)
     trained = [m.train for m in example.messages if m.role == "assistant"]
     spans = [s for s, keep in zip(spans, trained, strict=True) if keep]
@@ -207,19 +198,8 @@ def causal_lm(model: Any) -> Any:
 LOSS_CHUNK = 512  # labeled positions whose logits exist at once
 
 
-def softcap(model: Any) -> float | None:
-    """The final-logit soft-cap (Gemma's 30 * tanh(logits / 30)), or None."""
-    cfg = causal_lm(model).config
-    text = cfg.get_text_config() if hasattr(cfg, "get_text_config") else cfg
-    return getattr(text, "final_logit_softcapping", None)
-
-
-def _chunk_ce(
-    hidden: torch.Tensor, targets: torch.Tensor, head: torch.nn.Module, cap: float | None
-) -> torch.Tensor:
+def _chunk_ce(hidden: torch.Tensor, targets: torch.Tensor, head: torch.nn.Module) -> torch.Tensor:
     logits = head(hidden).float()
-    if cap:
-        logits = torch.tanh(logits / cap) * cap
     return torch.nn.functional.cross_entropy(logits, targets, reduction="none")
 
 
@@ -250,9 +230,8 @@ def assistant_loss(
     keep = targets != IGNORE
     rows = torch.arange(len(targets), device=targets.device)[:, None].expand_as(targets)[keep]
     h, y = hidden[:, :-1][keep], targets[keep]  # (N, H), (N,): N = labeled tokens
-    cap = softcap(model)
     per_token = [
-        checkpoint(_chunk_ce, h[i : i + LOSS_CHUNK], y[i : i + LOSS_CHUNK], lm.lm_head, cap,
+        checkpoint(_chunk_ce, h[i : i + LOSS_CHUNK], y[i : i + LOSS_CHUNK], lm.lm_head,
                    use_reentrant=False)
         for i in range(0, len(y), LOSS_CHUNK)
     ]  # fmt: skip
@@ -296,15 +275,11 @@ class Generator:
     max_new_tokens: int = 1024
     max_prompt_tokens: int = 16384
     vision: Vision | None = None  # a vision model's thumbnails (None: peeks stay text)
-    reasoning_key: str | None = field(init=False)
     # Totals so far, for eval's per-task cost: replies, tokens generated, and replies
     # that stopped at max_new_tokens (cut off rather than finished).
     replies: int = field(default=0, init=False)
     new_tokens: int = field(default=0, init=False)
     capped: int = field(default=0, init=False)
-
-    def __post_init__(self) -> None:
-        self.reasoning_key = reasoning_field(chat_template(self.tok))
 
     @torch.no_grad()
     def reply(
@@ -361,8 +336,7 @@ class Generator:
         def act(steps: list[StepResult]) -> Action:
             del actions[len(steps) :]
             see = self.vision is not None
-            msgs = history(prompt, actions, steps, thinking=self.thinking,
-                           field=self.reasoning_key, images=see,
+            msgs = history(prompt, actions, steps, thinking=self.thinking, images=see,
                            limit=max_steps)  # fmt: skip
             shown = [s.image for s in steps if see and s.image is not None]
             action = parse_reply(self.reply(msgs, list(tools), shown))

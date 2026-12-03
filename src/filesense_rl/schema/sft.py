@@ -1,8 +1,8 @@
 """SFT examples: one task's trajectory in Hugging Face chat format.
 
-Messages follow the format chat templates take (Gemma 4's included): an assistant turn
-holds `tool_calls` (arguments as an object) and an optional `reasoning`, which Gemma
-renders in its thinking channel before the calls; each call's result is a `tool` message
+Messages follow the format chat templates take: an assistant turn holds `tool_calls`
+(arguments as an object) and an optional `reasoning`, which training renders as the
+turn's thinking, before the calls (train/chat.py); each call's result is a `tool` message
 naming its `tool_call_id`. Content is always a list of parts, so every row has the same
 shape in an Arrow table; an image part stands for the next entry of `images` (thumbnail
 SHA-256s in the content cache's ThumbStore). An assistant turn with `train: false` is a

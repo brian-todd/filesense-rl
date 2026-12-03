@@ -1,9 +1,9 @@
-"""The small end-to-end config (PLAN.md Phase 9): base eval, SFT, eval, GRPO, eval.
+"""The small end-to-end config: base eval, SFT, eval, GRPO, eval.
 
     uv run python -m train.small [--sft-steps 60] [--grpo-steps 10] [--eval-limit N]
     uv run python -m train.small --gpus 8 --out <dir> ...   # each stage under torchrun
 
-On the 0.5B stand-in (Qwen2.5-0.5B-Instruct), on one small GPU or several. Eval sets are made
+On Qwen3.5-0.8B, on one small GPU or several. Eval sets are made
 with seeds of their own if they don't exist yet (`tasks gen`): in-distribution life and
 template trees, and life trees in the held-out naming style. Writes each stage's
 outputs and a summary.md comparing the three models to --out.
@@ -24,7 +24,7 @@ from pathlib import Path
 
 from filesense_rl.cli import main as filesense
 
-from .sft import CHECKPOINTS, DEFAULT_DATA, SMALL_MODEL
+from .sft import BASE_MODEL, CHECKPOINTS, DEFAULT_DATA
 
 TASKS = Path("/data/projects/filesense-rl/tasks")
 # name: tasks gen arguments. 6 tasks per family (the first 2 per family were the sets of
@@ -42,7 +42,7 @@ EVAL_SETS = {
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="train.small", description=__doc__.split("\n\n")[0])
     p.add_argument("--data", type=Path, default=DEFAULT_DATA)
-    p.add_argument("--model", default=SMALL_MODEL, help="e.g. google/gemma-4-E2B-it")
+    p.add_argument("--model", default=BASE_MODEL, help="e.g. Qwen/Qwen3.5-2B")
     p.add_argument("--out", type=Path)
     p.add_argument("--sft-steps", type=int, default=60)
     p.add_argument("--sft-grad-accum", type=int, default=4)

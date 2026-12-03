@@ -3,7 +3,7 @@
 # run's batch, printing each step's tok/s, padding, and peak memory. A setup that runs
 # out of memory says so and the next one still starts. From the repository root:
 #
-#   MODEL=google/gemma-4-E2B-it bash scripts/lambda/sft_speed.sh
+#   bash scripts/lambda/sft_speed.sh
 #
 # The setups (each maps to run.sh settings):
 #   checkpointing   every pass recomputes its activations (the default)
@@ -19,7 +19,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lambda/lib.sh
 
 DATA=/data/projects/filesense-rl
-MODEL=${MODEL:-google/gemma-4-E2B-it}
+MODEL=${MODEL:-Qwen/Qwen3.5-0.8B}
 GPUS=${GPUS:-$(nvidia-smi -L | wc -l)}
 STEPS=${STEPS:-10}
 SFT_BATCH=${SFT_BATCH:-$(( 32 / GPUS * GPUS ))}

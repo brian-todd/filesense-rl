@@ -46,7 +46,7 @@ from filesense_rl.tasks.build import EPISODES, TaskRecord
 from filesense_rl.tasks.store import load_task_set
 from train.dist import Dist, Queue, require_out, setup, teardown
 from train.model import Generator, load_model, load_tokenizer
-from train.sft import SMALL_MODEL
+from train.sft import BASE_MODEL
 from train.vision import vision_for
 
 EVAL_ROOT = Path("/data/projects/filesense-rl/eval")
@@ -61,7 +61,7 @@ GATHER_TIMEOUT = timedelta(hours=6)
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="eval.report", description=__doc__.split("\n\n")[0])
     p.add_argument("--tasks", type=Path, nargs="+", required=True, help="task set dirs")
-    p.add_argument("--model", default=SMALL_MODEL)
+    p.add_argument("--model", default=BASE_MODEL)
     p.add_argument("--adapter", type=Path)
     p.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--limit", type=int, help="first N tasks of each set")
