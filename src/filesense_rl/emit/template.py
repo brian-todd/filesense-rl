@@ -1,4 +1,4 @@
-"""Template tree generator: plausible home folders without personas or timelines (Phase 3).
+"""Template tree generator: plausible home folders without personas or timelines.
 
 Trees mix the material the metadata task families need: documents (with tax folders and
 version families), downloads (installers, archives, half-finished downloads, "(1)"
@@ -16,7 +16,7 @@ User files get a content pointer when they are made (content/bind.py); duplicate
 their original's, so a peek shows the same content.
 
 Deterministic: everything comes from one `random.Random` seeded with the given seed.
-Phase 4's life simulator replaces this as the main tree source; this stays for tests.
+The one-shot tasks (A-F) of SFT and GRPO run on these trees, besides life trees.
 """
 
 from __future__ import annotations

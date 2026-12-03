@@ -35,9 +35,9 @@ Every choice protects one thing: an answer key you can trust.
 
 ## How it works
 
-**Spec and disk** (`schema/`, `fs/`). A tree is written as sparse files (a 10,000-file, ~500 GB
-tree takes under 50 MB) with sizes, modes, mtimes/atimes, dir mtimes, and symlinks; a snapshot
-reads it back into a `TreeState`. `ctime` can't be set, so snapshots never compare it. The
+**Spec and disk** (`schema/`, `fs/`). A tree is written inside the sandbox as sparse files with
+sizes, modes, mtimes/atimes, dir mtimes, and symlinks; a snapshot reads it back into a
+`TreeState`. `ctime` can't be set, so snapshots never compare it. The
 `DocType` taxonomy (38 types: the 16 RVL-CDIP classes plus personal-file types) is frozen, since
 answer keys depend on it.
 
@@ -49,13 +49,12 @@ to the spec's clock. Tools are real GNU programs called with an argv, never a sh
 `peek`. Files keep an identity xattr through `mv` and `cp`, so verifiers tell moved files from
 lost ones. About 0.3 s to start a sandbox and ~50 ms per tool call.
 
-**Life simulator** (`world/`, `emit/`, `noise/`, `stats/`). A persona (student, developer, or
+**Life simulator** (`world/`, `emit/`, `noise/`). A persona (student, developer, or
 photographer; tidiness ~ Beta(2, 2); a naming style) expands into a templated timeline of events
 (terms, jobs, clients, shoots, trips, purchases, medical visits, moves, tax years), and each event
 emits labeled files: boarding passes, photo bursts, RAW+XMP bundles, git repos, essay versions,
 pay stubs, statements, and so on. Noise (hashed and misleading names, "(1)" copies, mtime damage)
-scales with untidiness. Tree shape is checked against bands from the FAST '07/'09 metadata
-studies. Names come from a `NameBank` (Faker with a fixed seed plus curated lists).
+scales with untidiness. Names come from a `NameBank` (Faker with a fixed seed plus curated lists).
 
 **Content and peek** (`content/`). Every user file gets a `ContentPointer` at creation. Content is
 synthetic by default (a renderer for 33 of the 38 types, from the file's facts and event, never
@@ -173,8 +172,9 @@ w_f = 0.3.
   synthetic-PII-only). CORD, FMA, PDFA, YFCC, and The Stack v2 deferred: each would contradict
   file names or give nothing to peek. Details in `DATA_LICENSES.md`.
 - **Code license:** PolyForm Noncommercial 1.0.0 (2026-11-29).
-- **Open:** a real-drive test set — which folders to scan, and which teacher labels them. The
-  scanner writes only to `/data/projects/filesense-rl/private/`, never uploaded.
+- **Keep only what the pipeline uses** (2026-12-03): removed the `gen` and `materialize`
+  commands, tree-shape metrics, the host-side materializer (trees are only written in the
+  sandbox), and options nothing passed. Earlier plans are in git history.
 
 ## Results so far
 
@@ -205,25 +205,20 @@ episodes; per-task costs in the eval report will show why.
   the dev machine (`train/push.py`).
 - **Tool-episode GRPO (G–M)** through `ToolEnv`. Revisit step costs first: on M the oracle gains
   +0.30 task score over doing nothing, but its calls and peeks cost ~0.2.
+- **After the run, drop schema fields and options nothing uses** (needs approval; changes spec
+  hashes and task IDs, so regenerate the eval sets): `Persona.source_ref` and `os_flavor`,
+  `FileSpec.xattrs`, `Task.observation`, `read_mode: full`, `peek_render: image`.
 - **Faster eval:** batch episodes or serve the model with vLLM for large eval sets.
-- **Teacher trajectories** for SFT, filtered by the same verifiers and leak check, if oracle data
-  proves too formulaic (`source: teacher`, a schema change).
-- **Generator breadth:** held-out archetypes (small_business, parent, researcher); macOS personas
-  with BSD-style output; more A–F shapes (copies, empty folders, A–F as tool episodes); a `cd`
-  tool; dated `.gpx` content.
-- **Real content, only where it can't contradict file names:** CORD for charity receipts, FMA tags
-  through the NameBank, PDFA if pages prove too clean, YFCC for photo metadata, The Stack v2 for
-  repo layouts (gated).
-- **Infrastructure:** YAML config loading (`pyyaml`), a bubblewrap backend, a warm sandbox pool,
-  an unsafe local runner behind an explicit flag, compact task sets, and growing the NameBank
-  with a small model.
+
+Earlier ideas (teacher trajectories, generator breadth, more real content, sandbox
+infrastructure) are in `git show 7f8fb67:DESIGN.md`.
 
 ## Testing
 
 The verifiers are the product, so they're tested hardest.
 
 - **Determinism:** same seed and config → identical spec hash, tasks, and keys (CI).
-- **Round trips** (hypothesis): random specs materialize and snapshot back unchanged.
+- **Round trips** (hypothesis): random specs written in the sandbox read back unchanged.
 - **Oracle ceiling, floors, and hacks:** each family's oracle scores ~1.0; no-op, delete-all,
   one-folder, rename-all, and flatten score below a sensible baseline. Every reward hack found in
   rollouts becomes a permanent test.

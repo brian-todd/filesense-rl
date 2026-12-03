@@ -1,12 +1,8 @@
-"""Read a directory back into comparable state, without following symlinks."""
+"""Filesystem state, comparable between a spec and a scan of the tree on disk."""
 
 from __future__ import annotations
 
-import os
-import stat
-from pathlib import Path
-
-from filesense_rl.fs.diskops import DirEntry, FileEntry, scan
+from filesense_rl.fs.diskops import DirEntry, FileEntry
 from filesense_rl.fs.times import to_ns
 from filesense_rl.schema import DirState, FileState, TreeSpec, TreeState
 
@@ -52,33 +48,3 @@ def identities(files: list[FileEntry]) -> dict[str, str]:
     """Path -> file identity (the spec file index tagged at materialization) for every
     tagged regular file. `mv` keeps the tag, and so does the sandbox's `cp`."""
     return {p: file_id for p, *_rest, file_id in files if file_id is not None}
-
-
-def snapshot(root: str | Path) -> TreeState:
-    """Snapshot every entry under `root` (excluding root itself).
-
-    Raises ValueError on entries a spec can't describe (FIFOs, sockets, devices).
-    """
-    return state_from_scan(*scan(os.fspath(root)))
-
-
-def disk_usage(root: str | Path) -> int:
-    """Real bytes allocated under `root`, including root itself (like `du -s --bytes`
-    but counting allocated blocks, not logical size). Hard links are counted once."""
-    total = 0
-    seen: set[tuple[int, int]] = set()
-    stack = [os.fspath(root)]
-    root_st = os.lstat(stack[0])
-    total += root_st.st_blocks * 512
-    while stack:
-        with os.scandir(stack.pop()) as it:
-            for entry in it:
-                st = entry.stat(follow_symlinks=False)
-                key = (st.st_dev, st.st_ino)
-                if key in seen:
-                    continue
-                seen.add(key)
-                total += st.st_blocks * 512
-                if stat.S_ISDIR(st.st_mode):
-                    stack.append(entry.path)
-    return total

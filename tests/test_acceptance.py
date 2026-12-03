@@ -1,20 +1,22 @@
-"""Phase 3 acceptance: oracle = 1.0 on random tasks, no-op = 0, and every reward
-hack scores below it. Phase 4 acceptance: 100 life trees generate reproducibly, every
-file is labeled, and every tree's shape is in range; tasks on life trees still score 1.0
-for the oracle. Phase 5 acceptance: peeked content matches each file's type for every
-content source in use, photo scenes fit their events, `peek` honors read_mode and the
-budget, and nothing is written until a peek. Phase 6 acceptance: on 1,000 content
-tasks the oracle scores 1.0, the no-op 0, and the metadata heuristic in between (its
-scores are printed for DESIGN.md); ambiguous keys are flagged; and peeking settles the
-G and I tasks it should. Phase 7 acceptance: on 1,000 family M tasks the oracle
-organization beats flatten and random on every task, and the hack suite (one giant
-folder, delete everything, rename all, moving what must stay) scores below the no-op;
-sandbox episodes agree with the simulated plans. Phase 8 acceptance: an SFT build on
-the train split yields at least 10,000 deduplicated examples that pass the verifiers and
-the leak check (the planted-leak tests are in tests/test_leak.py). Slow (about 10
-minutes of sandbox time), so it is left out of the default run and CI; run it with
-`uv run pytest -m slow`. These tests gate a phase, so without Docker they fail instead
-of skipping.
+"""Acceptance runs, one section per part of the system:
+
+- One-shot tasks (A-F): the oracle scores 1.0 on random tasks, the no-op 0, and every
+  reward hack below it; on life trees too.
+- Life trees: 100 generate reproducibly and every file is labeled.
+- Content: peeked content matches each file's type for every content source in use,
+  photo scenes fit their events, `peek` honors read_mode and the budget, and nothing is
+  written until a peek.
+- Content tasks (G-L): on 1,000 tasks the oracle scores 1.0, the no-op 0, and the
+  metadata heuristic in between (its scores are printed for DESIGN.md); ambiguous keys
+  are flagged; and peeking settles the G and I tasks it should.
+- Reorganizing (M): on 1,000 tasks the oracle organization beats flatten and random on
+  every task, and the hack suite (one giant folder, delete everything, rename all, moving
+  what must stay) scores below the no-op; sandbox episodes agree with the simulated plans.
+- SFT data: a build on the train split yields at least 10,000 deduplicated examples that
+  pass the verifiers and the leak check (the planted-leak tests are in tests/test_leak.py).
+
+Slow (about 10 minutes of sandbox time), so it is left out of the default run and CI; run
+it with `uv run pytest -m slow`. Without Docker these tests fail instead of skipping.
 
 Sandbox sweeps run on samples (SWEEP tasks; 1,000 until 2026-12-01): they catch anything
 systematic, since each requires every task to pass. Full-scale coverage comes from the
@@ -64,7 +66,6 @@ from filesense_rl.solvers.organize import (
     plan_policy,
     simulate,
 )
-from filesense_rl.stats import shape as shapes
 from filesense_rl.tasks.build import CONTENT, METADATA, ORGANIZE, TaskRecord, generate
 from filesense_rl.tasks.evidence import READ_BUDGET, link
 from filesense_rl.tasks.splits import SPLITS
@@ -79,7 +80,7 @@ SWEEP = 200  # tasks per sandbox sweep
 N_TASKS = SWEEP
 WORKERS = 16  # sandboxes at once
 N_HACKS = SWEEP  # the no-op and hack probes run on the first N_HACKS tasks
-N_LIFE = SWEEP  # Phase 4: tasks built on life-simulator trees
+N_LIFE = SWEEP  # one-shot tasks built on life-simulator trees
 QUESTION_FAMILIES = {"C", "D"}
 
 
@@ -159,7 +160,7 @@ def test_oracle_and_references_score_one_on_life_trees(
 N_TREES = 100
 
 
-def test_life_trees_are_reproducible_labeled_and_in_shape() -> None:
+def test_life_trees_are_reproducible_and_labeled() -> None:
     cfg = PRESETS["full"]
     trees = [life_tree(s, cfg) for s in range(N_TREES)]
     assert [spec_hash(t) for t in trees] == [spec_hash(life_tree(s, cfg)) for s in range(N_TREES)]
@@ -172,12 +173,11 @@ def test_life_trees_are_reproducible_labeled_and_in_shape() -> None:
             assert h.event_id is None or h.event_id in event_ids
             assert h.protected == bool(PROTECTED.search(f.path)), f.path
             assert h.deletable == bool(DELETABLE.search(f.path)), f.path
-    assert not shapes.failures([shapes.shape(t) for t in trees], cfg.tree)
     labeled = sum(f.hidden.event_id is not None for t in trees for f in t.files)
     assert labeled / sum(len(t.files) for t in trees) > 0.7  # most files come from events
 
 
-# ------------------------------------------------------------------ Phase 5 --
+# ------------------------------------------------------------------- content --
 
 # Scenes a photo may show, by the event it was taken during (emit/life.py).
 EVENT_SCENES = {
@@ -266,7 +266,7 @@ def test_peek_honors_read_mode_budget_and_writes_lazily(
         assert len(list(store.root.rglob("*.*"))) == len({s.image for s in peeked})
 
 
-# ------------------------------------------------------------ Phase 6 --
+# ------------------------------------------------------- content tasks --
 
 N_CONTENT = 1_000
 N_PEEK = 120  # tool episodes per peeking solver
@@ -376,7 +376,7 @@ def test_peeking_settles_classify_and_version(
         assert e.score.reward <= e.score.task_score - e.peeks * 0.02  # peeks cost
 
 
-# ------------------------------------------------------------ Phase 7 --
+# -------------------------------------------------------- reorganizing --
 
 N_ORGANIZE = 1_000
 N_ORGANIZE_SANDBOX = 50  # tasks run as real episodes per plan
@@ -462,7 +462,7 @@ def test_organize_episodes_match_the_simulation(
     assert all(len(movable(r)) > 0 for r in sample)
 
 
-# ------------------------------------------------------------ Phase 8 --
+# ------------------------------------------------------------ SFT data --
 
 # The build is checked on a sample (100 tasks per family on life trees, 50 on template
 # trees): its rates (drops per family, yield) show at that size. The 10,000-example count

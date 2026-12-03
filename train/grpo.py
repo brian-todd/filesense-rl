@@ -1,18 +1,18 @@
 """GRPO on one-shot bash tasks (A-F), rewarded by the sandbox verifiers.
 
-The first RL format: the model writes one bash script per task; each script runs
-in its own sandbox and the verifier's reward is the RL reward (hard fails at -1). Tool
-episodes (G-M) come later. Run from the repository root, usually from an SFT adapter:
+The model writes one bash script per task; each script runs in its own sandbox and the
+verifier's reward is the RL reward (hard fails at -1). Run from the repository root,
+usually from an SFT adapter:
 
     uv run python -m train.grpo --adapter /data/projects/filesense-rl/checkpoints/<sft> \\
         --max-steps 20
     uv run torchrun --nproc-per-node 8 -m train.grpo --out <dir> ...   # one process per GPU
 
-Tasks are generated on the train split with their own seed (not the SFT or eval seeds).
-Prompts longer than --max-prompt-tokens are left out, to fit small GPUs. The adapter,
-the reward per step, and grpo_meta.json are written to --out (required with several
-processes). On several GPUs, TRL spreads each step's prompt groups over the processes,
-and each process runs its own completions' sandboxes (--workers each).
+Tasks are generated on template trees, on the train split, with their own seed (not the
+SFT or eval seeds). Prompts longer than --max-prompt-tokens are left out, to fit small
+GPUs. The adapter, the reward per step, and grpo_meta.json are written to --out (required
+with several processes). On several GPUs, TRL spreads each step's prompt groups over the
+processes, and each process runs its own completions' sandboxes (--workers each).
 """
 
 from __future__ import annotations
@@ -48,7 +48,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--out", type=Path, help="adapter dir (default: checkpoints/grpo-<time>)")
     p.add_argument("--tasks", type=int, default=512, help="tasks generated (before filtering)")
     p.add_argument("--seed", type=int, default=7000, help="task seed (not SFT's or eval's)")
-    p.add_argument("--trees", choices=["template", "life-small"], default="template")
     p.add_argument("--families", default=",".join(METADATA))
     p.add_argument("--max-prompt-tokens", type=int, default=4096)
     p.add_argument("--max-completion", type=int, default=512)
@@ -82,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     records, rows = [], []
     opened = ""  # the thought every prompt leaves open (the same template for all)
     families = args.families.split(",")
-    for r in generate(args.seed, args.tasks, families, args.trees, SPLITS["train"]):
+    for r in generate(args.seed, args.tasks, families, "template", SPLITS["train"]):
         prompt = one_shot_messages(r.task, r.spec)
         text = str(
             tok.apply_chat_template(
@@ -159,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         "adapter": str(args.adapter) if args.adapter else None,
         "tasks": len(records),
         "families": families,
-        "trees": args.trees,
+        "trees": "template",
         "max_steps": args.max_steps,
         "num_generations": args.num_generations,
         "processes": d.world,

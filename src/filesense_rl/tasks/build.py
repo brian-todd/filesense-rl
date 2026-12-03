@@ -1,6 +1,6 @@
 """Build tasks: a fresh tree per task, a family, and the first task template that fits.
 
-Trees come from the Phase 3 template generator ("template", the default) or the life
+Trees come from the template generator ("template", the default) or the life
 simulator's small preset ("life-small"), which fits the one-shot listing prompt.
 
 Families A-F are one-shot metadata tasks. Families G-L ask about content and family M

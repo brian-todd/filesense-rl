@@ -13,8 +13,3 @@ def to_ns(dt: datetime) -> int:
     if dt.tzinfo is None:
         raise ValueError(f"timestamp must be timezone-aware: {dt!r}")
     return ((dt - EPOCH) // _US) * 1000
-
-
-def from_ns(ns: int) -> datetime:
-    """Inverse of `to_ns`, truncating to datetime's microsecond resolution."""
-    return EPOCH + timedelta(microseconds=ns // 1000)

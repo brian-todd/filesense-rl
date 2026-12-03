@@ -5,19 +5,19 @@ from pathlib import Path
 
 import pytest
 
-from filesense_rl.fs import disk_usage, materialize, snapshot, state_from_spec
-from filesense_rl.fs.times import from_ns, to_ns
+from filesense_rl.fs import state_from_spec
+from filesense_rl.fs.times import to_ns
 from filesense_rl.schema import DirSpec
 
+from .disk import materialize, snapshot
 from .factories import AWKWARD_NAMES, file, tree
 
 GB = 10**9
 
 
-def test_times_round_trip_exactly() -> None:
+def test_times_convert_exactly() -> None:
     dt = datetime(2023, 7, 4, 1, 2, 3, 456789, tzinfo=UTC)
     assert to_ns(dt) == 1688432523456789000
-    assert from_ns(to_ns(dt)) == dt
     assert to_ns(datetime(1970, 1, 1, tzinfo=UTC)) == 0
     assert to_ns(datetime(1969, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)) == -1000
 
@@ -142,14 +142,6 @@ def test_materialize_is_deterministic(tmp_path: Path) -> None:
     a = snapshot(materialize(spec, tmp_path / "a"))
     b = snapshot(materialize(spec, tmp_path / "b"))
     assert a == b == state_from_spec(spec)
-
-
-def test_disk_usage_counts_real_blocks(tmp_path: Path) -> None:
-    root = materialize(tree([file("sparse", 10 * GB)]), tmp_path / "t")
-    sparse = disk_usage(root)
-    (root / "dense").write_bytes(os.urandom(1 << 20))
-    assert disk_usage(root) - sparse >= 1 << 20
-    assert sparse < 1 << 20
 
 
 def test_dir_mtimes_materialize(tmp_path: Path) -> None:

@@ -1,8 +1,8 @@
 """Write and scan trees on disk. Standard library only.
 
-This module is shared by the host materializer and the sandbox helper that runs inside the
-container (which has a bare Python and none of our dependencies), so it must not import
-anything outside the standard library. Records are plain tuples to keep it that way.
+The sandbox helper runs this module inside the container, which has a bare Python and
+none of our dependencies, so it must not import anything outside the standard library.
+Records are plain tuples to keep it that way.
 
 Timestamps are integer nanoseconds. `offset_ns` shifts every timestamp written to disk
 (disk = spec + offset); the sandbox uses it to keep kernel-assigned times consistent with a

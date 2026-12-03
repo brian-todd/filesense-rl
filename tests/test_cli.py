@@ -6,10 +6,6 @@ from pathlib import Path
 import pytest
 
 from filesense_rl.cli import main
-from filesense_rl.fs import snapshot, state_from_spec
-from filesense_rl.schema import save_spec
-
-from .factories import file, tree
 
 
 def test_help_runs(capsys: pytest.CaptureFixture[str]) -> None:
@@ -17,7 +13,7 @@ def test_help_runs(capsys: pytest.CaptureFixture[str]) -> None:
         main(["--help"])
     assert exc.value.code == 0
     out = capsys.readouterr().out
-    for command in ("gen", "materialize", "sandbox", "tasks", "sft", "eval"):
+    for command in ("sandbox", "tasks", "content", "sft", "eval"):
         assert command in out
 
 
@@ -43,39 +39,6 @@ def test_eval_forwards_to_the_harness(capsys: pytest.CaptureFixture[str]) -> Non
         main(["eval", "--help"])  # the harness's own help
     assert exc.value.code == 0
     assert "eval.report" in capsys.readouterr().out
-
-
-def test_gen_writes_trees_and_reports(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    from filesense_rl.emit.life import PRESETS, life_tree
-    from filesense_rl.schema import load_spec, spec_hash
-
-    out = tmp_path / "trees"
-    args = ["gen", "--seed", "4", "--n", "3", "--size", "small", "--out", str(out), "--report"]
-    assert main(args) == 0
-    report = capsys.readouterr().out
-    assert "generated 3 small trees" in report
-    assert "median_size" in report
-    for seed in (4, 5, 6):
-        spec = life_tree(seed, PRESETS["small"])
-        assert load_spec(out / "trees" / f"{spec_hash(spec)}.json") == spec
-    assert '"size": "small"' in (out / "manifest.json").read_text()
-    assert main(args) == 1  # refuses a non-empty output directory
-    assert "not empty" in capsys.readouterr().err
-
-
-def test_materialize_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    spec = tree([file("d/-x y.txt", 10**9), file("l", symlink_to="d")], dirs=["d"])
-    spec_path = tmp_path / "spec.json"
-    save_spec(spec, spec_path)
-    out = tmp_path / "out"
-
-    assert main(["materialize", str(spec_path), str(out)]) == 0
-    assert "materialized 2 files, 1 dirs" in capsys.readouterr().out
-    assert snapshot(out) == state_from_spec(spec)
-
-    # A second run into the now non-empty root is refused, not merged.
-    assert main(["materialize", str(spec_path), str(out)]) == 1
-    assert "not empty" in capsys.readouterr().err
 
 
 def test_sandbox_build(sandbox_image: str, capsys: pytest.CaptureFixture[str]) -> None:

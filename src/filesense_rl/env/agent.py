@@ -7,7 +7,7 @@ answer counts; an episode that loses its sandbox ends with no answer. The sandbo
 on the first tool call, so a policy that answers at once (the oracle, a metadata
 baseline) needs no Docker.
 
-How a model writes a tool call is the chat template's business (Phase 8); here actions
+How a model writes a tool call is the chat template's business (train/chat.py); here actions
 are plain values. The reward is the verifier's score of the final tree and answer, minus
 `peek_cost` per peek, `step_cost` per tool call, and `error_cost` per call that failed or
 was refused (hard fails stay at their penalty).

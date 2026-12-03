@@ -9,7 +9,7 @@ from pathlib import Path
 
 from filesense_rl import __version__
 
-_ORDER = ["gen", "materialize", "sandbox", "tasks", "content", "sft", "eval"]
+_ORDER = ["sandbox", "tasks", "content", "sft", "eval"]
 
 
 def _count(text: str) -> int:
@@ -18,70 +18,6 @@ def _count(text: str) -> int:
     if n < 0:
         raise argparse.ArgumentTypeError(f"must be 0 or more, got {n}")
     return n
-
-
-def _cmd_materialize(args: argparse.Namespace) -> int:
-    from filesense_rl.fs import disk_usage, materialize, snapshot, state_from_spec
-    from filesense_rl.schema import load_spec, spec_hash
-
-    spec = load_spec(args.spec)
-    try:
-        root = materialize(spec, args.out)
-    except (FileExistsError, NotADirectoryError) as e:
-        print(f"filesense materialize: {e}", file=sys.stderr)
-        return 1
-    if args.verify and snapshot(root) != state_from_spec(spec):
-        print(f"filesense materialize: {root} does not match the spec", file=sys.stderr)
-        return 1
-    logical = sum(f.size for f in spec.files)
-    print(
-        f"materialized {len(spec.files)} files, {len(spec.dirs)} dirs into {root}\n"
-        f"spec {spec_hash(spec)[:16]}  logical {logical:,} B  real {disk_usage(root):,} B"
-    )
-    return 0
-
-
-def _cmd_gen(args: argparse.Namespace) -> int:
-    import json
-
-    from filesense_rl.emit.life import GENERATOR_VERSION, PRESETS, life_tree
-    from filesense_rl.schema import save_spec, spec_hash
-    from filesense_rl.stats.shape import BAND_TOLERANCE, failures, report, shape
-
-    out: Path | None = args.out
-    if out is not None and out.exists() and any(out.iterdir()):
-        print(f"filesense gen: output directory is not empty: {out}", file=sys.stderr)
-        return 1
-    cfg = PRESETS[args.size]
-    trees = [life_tree(args.seed + i, cfg) for i in range(args.n)]
-    if out is not None:
-        (out / "trees").mkdir(parents=True, exist_ok=True)
-        index = []
-        for t in trees:
-            h = spec_hash(t)
-            save_spec(t, out / "trees" / f"{h}.json")
-            index.append({"seed": t.seed, "hash": h})
-        manifest = {
-            "generator_version": GENERATOR_VERSION,
-            "size": args.size,
-            "config": cfg.model_dump(mode="json"),
-            "trees": index,
-        }
-        text = json.dumps(manifest, sort_keys=True, indent=1, ensure_ascii=False)
-        (out / "manifest.json").write_text(text + "\n", encoding="utf-8")
-    files = sum(len(t.files) for t in trees)
-    where = f" into {out}" if out is not None else ""
-    print(f"generated {len(trees)} {args.size} trees ({files:,} files){where}")
-    if not args.report:
-        return 0
-    shapes = [shape(t) for t in trees]
-    print(report(shapes, cfg.tree))
-    tol = f"at most {BAND_TOLERANCE:.0%} of trees may fall outside each band"
-    failed = failures(shapes, cfg.tree)
-    for why in failed:
-        print(f"filesense gen: {why}", file=sys.stderr)
-    print(f"shape check: {'FAIL' if failed else 'pass'} ({tol})")
-    return 1 if failed else 0
 
 
 def _cmd_sandbox(args: argparse.Namespace) -> int:
@@ -209,8 +145,7 @@ def _cmd_sft_build(args: argparse.Namespace) -> int:
         print("filesense sft build: Docker is not available", file=sys.stderr)
         return 1
     name = f"seed{args.seed}-life{args.life}-template{args.template}"
-    name += "" if args.split == "train" else f"-{args.split}"
-    styles = SPLITS[args.split]
+    styles = SPLITS["train"]  # the held-out naming style never appears in training
     out = args.out or DEFAULT_ROOT / name
     if out.exists() and any(out.iterdir()):
         print(f"filesense sft build: output directory is not empty: {out}", file=sys.stderr)
@@ -235,7 +170,7 @@ def _cmd_sft_build(args: argparse.Namespace) -> int:
         "life_tasks": args.life,
         "template_tasks": args.template,
         "template_seed": template_seed,
-        "split": args.split,
+        "split": "train",
         "naming_styles": list(styles),
         "image_share": args.image_share,
         "slip_share": args.slip_share,
@@ -282,32 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
     for name in _ORDER:
-        if name == "gen":
-            help_text = "Generate life-simulator trees (TreeSpecs) from consecutive seeds."
-            p = sub.add_parser(name, help=help_text, description=help_text)
-            p.add_argument("--seed", type=int, default=0, help="first seed (default 0)")
-            p.add_argument("--n", type=_count, default=1, help="number of trees (default 1)")
-            p.add_argument("--size", choices=["small", "full"], default="full")
-            p.add_argument("--out", type=Path, help="write trees/<hash>.json and a manifest here")
-            p.add_argument(
-                "--report",
-                action="store_true",
-                help="print shape metrics; exit 1 if the set is out of range",
-            )
-            p.set_defaults(func=_cmd_gen)
-        elif name == "materialize":
-            help_text = "Write a TreeSpec to disk as sparse files."
-            p = sub.add_parser(name, help=help_text, description=help_text)
-            p.add_argument("spec", type=Path, help="TreeSpec JSON file")
-            p.add_argument("out", type=Path, help="output root (must be missing or empty)")
-            p.add_argument(
-                "--no-verify",
-                dest="verify",
-                action="store_false",
-                help="skip snapshotting the result and comparing it to the spec",
-            )
-            p.set_defaults(func=_cmd_materialize)
-        elif name == "tasks":
+        if name == "tasks":
             help_text = "Generate task sets, or score a solver on one in the sandbox."
             p = sub.add_parser(name, help=help_text, description=help_text)
             tsub = p.add_subparsers(dest="action", metavar="ACTION", required=True)
@@ -403,12 +313,6 @@ def build_parser() -> argparse.ArgumentParser:
                 type=Path,
                 default=DEFAULT_CACHE,
                 help=f"content cache (default {DEFAULT_CACHE})",
-            )
-            b.add_argument(
-                "--split",
-                choices=["train", "held-out", "all"],
-                default="train",
-                help="naming styles of the trees (default train: the held-out style left out)",
             )
             b.add_argument("--workers", type=int, default=8, help="parallel sandboxes")
             b.add_argument(

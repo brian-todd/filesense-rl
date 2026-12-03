@@ -6,7 +6,7 @@
 - Organize (family M): a tool episode that changes the tree with `mkdir` and `mv`, then
   replies `done`.
 
-Chat templates, tool-call syntax, and tokenization are Phase 8's job; this produces
+Chat templates, tool-call syntax, and tokenization are train/'s job; this produces
 role/content messages. Any change here changes what the model is trained on, so
 tests/golden/prompt_*.txt pin the exact text.
 """

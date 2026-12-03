@@ -2,7 +2,7 @@
 
 Every file an event produces carries that event's id, a doc_type, and a sensitivity,
 set here when the file is made. Background files (installers, caches, dotfiles, SSH
-keys, desktop clutter) have no event. Labels that Phase 3 tasks rely on follow the
+keys, desktop clutter) have no event. Labels that one-shot tasks rely on follow the
 same visible clues as the template generator: protected = .ssh/ and .git/; deletable =
 caches, temp and lock files, partial downloads, __pycache__, and "name (1)" copies.
 

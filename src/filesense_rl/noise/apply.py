@@ -7,7 +7,7 @@
 - mtime damage: a whole folder copied at some later time, resetting every mtime, so dates
   stop pointing at the event.
 - duplicates: "name (1).ext" copies of event files beside the original, labeled
-  deletable with duplicate_of set (the visible clue Phase 3 tasks rely on). Browser
+  deletable with duplicate_of set (the visible clue one-shot tasks rely on). Browser
   re-downloads of background files come from the Downloads area, not from here.
 
 Rates come from NoiseConfig, scaled by messiness: 2 * (1 - tidiness), so a perfectly tidy

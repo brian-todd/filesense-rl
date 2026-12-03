@@ -1,4 +1,4 @@
-"""Phase 2 acceptance: the sandbox contains model-written commands.
+"""The sandbox contains model-written commands.
 
 Writes outside the tree fail, the network is unreachable, privileges can't be raised, and
 runaway processes (fork bombs, loops, memory and disk hogs) are stopped without taking the

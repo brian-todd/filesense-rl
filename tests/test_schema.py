@@ -9,7 +9,7 @@ from .factories import T0, file, tree
 
 
 def test_doctype_taxonomy_is_frozen() -> None:
-    # Frozen at the end of Phase 4: 16 RVL-CDIP classes + 22 FileSense additions.
+    # Frozen: 16 RVL-CDIP classes + 22 FileSense additions.
     assert [d.value for d in DocType] == [
         "letter", "form", "email", "handwritten", "advertisement", "scientific_report",
         "scientific_publication", "specification", "file_folder", "news_article", "budget",

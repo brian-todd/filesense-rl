@@ -1,8 +1,4 @@
-"""Generation config: the world (personas, timelines) and tree shape and noise.
-
-Left out until they are needed: a teacher model, PersonaHub personas, and a metadata
-level (xattrs are not materialized yet).
-"""
+"""Generation config: the world (personas, timelines) and tree shape and noise."""
 
 from __future__ import annotations
 

@@ -1,9 +1,9 @@
 """The oracle: a perfect reply built from the answer key.
 
 It writes explicit commands (one quoted `mv`/`rm`/`chmod` per file, `printf` for answers)
-rather than clever one-liners, so it is correct on any name. It exists to prove that
-every task is solvable and that the verifiers give a perfect reply 1.0; idiomatic
-solutions for SFT come later (Phase 8).
+rather than clever one-liners, so it is correct on any name. It proves that every task
+is solvable and that the verifiers give a perfect reply 1.0. SFT data uses a task's
+idiomatic reference script where it has one, and this reply where not (render/sft.py).
 
 For content tasks (tool episodes), `oracle_answer` is the final answer text; it reads the
 key, so it never needs to peek.
