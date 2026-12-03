@@ -20,7 +20,7 @@ from train.model import (  # noqa: E402
     Tokenized,
     set_checkpointing,
 )
-from train.sft import micro_batches, train_loop  # noqa: E402
+from train.sft import train_loop  # noqa: E402
 
 STEPS = 3
 
@@ -50,8 +50,8 @@ def tiny_data(n: int = 6) -> list[Tokenized]:
 
 
 def run(d, grad_accum: int, *, fp32: bool = False, **kw) -> tuple[list[float], dict]:
-    """Train the tiny model. `fp32`: without bf16 autocast, whose rounding depends on
-    the shapes of a pass (so batched passes match unbatched ones only in fp32)."""
+    """Train the tiny model. `fp32`: without bf16 autocast, so differently computed
+    passes match exactly."""
     model = tiny_lora(checkpointing=kw.get("checkpoint_above", 0) > 0)
     exact = mock.patch.object(torch, "autocast", return_value=contextlib.nullcontext())
     with exact if fp32 else contextlib.nullcontext():
@@ -63,14 +63,14 @@ def run(d, grad_accum: int, *, fp32: bool = False, **kw) -> tuple[list[float], d
     return losses, weights
 
 
-def worker(rank: int, world: int, port: int, out: str, grad_accum: int = 1, budget: int = 0):
+def worker(rank: int, world: int, port: int, out: str):
     os.environ.update(
         RANK=str(rank), LOCAL_RANK=str(rank), WORLD_SIZE=str(world),
         MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port),
     )  # fmt: skip
     d = dist.setup(cpu=True)
     try:
-        losses, weights = run(d, grad_accum=grad_accum, fp32=budget > 0, batch_tokens=budget)
+        losses, weights = run(d, grad_accum=1)
         if d.main:
             torch.save({"losses": losses, "weights": weights}, out)
     finally:
@@ -103,22 +103,10 @@ def same_training(a: tuple[list[float], dict], b: tuple[list[float], dict]) -> N
         assert torch.allclose(b[1][k], w, atol=1e-5), k
 
 
-def test_micro_batches_fit_the_budget() -> None:
-    data = tiny_data(6)  # 20, 23, ..., 35 tokens
-    assert micro_batches(data, 0) == [[t] for t in data]
-    groups = micro_batches(data, 70)
-    assert sorted(len(t.input_ids) for g in groups for t in g) == [20, 23, 26, 29, 32, 35]
-    assert all(len(g) * len(g[0].input_ids) <= 70 for g in groups)
-    assert [len(g) for g in groups] == [2, 2, 2]  # 35 32 | 29 26 | 23 20
-    assert micro_batches(data, 10) == [[t] for t in sorted(data, key=lambda t: -len(t.input_ids))]
-
-
-def test_batched_and_partly_checkpointed_passes_train_alike() -> None:
-    """Grouping a step's examples into padded passes, or checkpointing only long passes,
-    changes the work, not the update."""
+def test_partly_checkpointed_passes_train_alike() -> None:
+    """Checkpointing only long passes changes the work, not the update."""
     cpu = dist.Dist(cuda=False)
     plain = run(cpu, grad_accum=3, fp32=True)
-    same_training(run(cpu, grad_accum=3, fp32=True, batch_tokens=70), plain)
     same_training(run(cpu, grad_accum=3, fp32=True, checkpoint_above=25), plain)
 
 
@@ -131,16 +119,6 @@ def test_set_checkpointing_flips_each_layer() -> None:
     assert not any(m.gradient_checkpointing for m in layers)
     set_checkpointing(model, True)
     assert all(m.gradient_checkpointing for m in layers)
-
-
-def test_two_processes_with_batched_passes(tmp_path: Path) -> None:
-    """Processes may make different numbers of passes per step (their examples group
-    differently); gradients still average once per step."""
-    out = tmp_path / "ddp.pt"
-    torch.multiprocessing.spawn(worker, args=(2, free_port(), str(out), 2, 60), nprocs=2)
-    ddp = torch.load(out)
-    one = run(dist.Dist(cuda=False), grad_accum=4, fp32=True)
-    same_training((ddp["losses"], ddp["weights"]), one)
 
 
 def test_dist_from_env(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -11,7 +11,6 @@ from filesense_rl.schema import GenConfig, NoiseConfig, TreeConfig, WorldConfig
 def test_defaults_are_pinned() -> None:
     cfg = GenConfig()
     assert cfg.world.archetypes == ["student", "developer", "photographer"]
-    assert cfg.world.persona_source == "templates"
     assert cfg.world.timeline_years == (2021, 2026)
     assert cfg.tree.target_files == (200, 5000)
     assert cfg.tree.max_depth == 8
@@ -36,7 +35,6 @@ def test_round_trips_through_json() -> None:
         (WorldConfig, {"archetypes": ["pirate"]}),
         (WorldConfig, {"timeline_years": (2026, 2021)}),
         (WorldConfig, {"timeline_years": (1970, 2021)}),
-        (WorldConfig, {"persona_source": "personahub"}),
         (TreeConfig, {"target_files": (0, 10)}),
         (TreeConfig, {"target_files": (50, 10)}),
         (TreeConfig, {"max_depth": 1}),

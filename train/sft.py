@@ -10,10 +10,9 @@ passed as --model skips those examples), and examples longer than --max-length t
 skipped (both counted in train_meta.json). Tokens are cached in
 the data root (train/tokcache.py), so only the first run on a dataset tokenizes. A step
 covers grad-accum x processes examples: each process sums gradients over its
-grad-accum examples, one per forward pass, or with --batch-tokens grouped by length
-into right-padded batches of at most that many tokens (fewer, larger passes). With
---checkpoint-above, activation checkpointing (on by default) applies only to passes
-longer than that many tokens: shorter ones keep their activations, which is faster.
+grad-accum examples, one per forward pass. With --checkpoint-above, activation
+checkpointing (on by default) applies only to examples longer than that many tokens:
+shorter ones keep their activations, which is faster.
 The adapter and train_meta.json are written to --out (in the data root by default;
 required with several processes).
 """
@@ -75,13 +74,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=0,
         help="with checkpointing, apply it only to passes over this many tokens (0: all)",
     )
-    p.add_argument(
-        "--batch-tokens",
-        type=int,
-        default=0,
-        help="group a step's examples into padded batches of at most this many tokens "
-        "(0: one example per pass)",
-    )
     p.add_argument("--families", help="comma-separated letters (default: all)")
     p.add_argument("--limit", type=int, help="use only the first N examples")
     p.add_argument("--seed", type=int, default=0)
@@ -102,21 +94,6 @@ class _Loss(torch.nn.Module):
         return assistant_loss(self.model, input_ids, labels, images or None)
 
 
-def micro_batches(items: Sequence[Tokenized], budget: int) -> list[list[Tokenized]]:
-    """A step's examples grouped for one forward pass each. With a `budget`, longest
-    first, as many to a group as fit in `budget` padded tokens (rows x the longest); an
-    example longer than the budget goes alone. Without, one each, in order."""
-    if budget <= 0:
-        return [[t] for t in items]
-    groups: list[list[Tokenized]] = []
-    for t in sorted(items, key=lambda t: -len(t.input_ids)):
-        if groups and (len(groups[-1]) + 1) * len(groups[-1][0].input_ids) <= budget:
-            groups[-1].append(t)
-        else:
-            groups.append([t])
-    return groups
-
-
 def train_loop(
     model: Any,
     data: Sequence[Tokenized],
@@ -129,7 +106,6 @@ def train_loop(
     seed: int,
     log_every: int,
     vision: Vision | None = None,
-    batch_tokens: int = 0,
     checkpoint_above: int = 0,
 ) -> list[float]:
     """AdamW with warmup and cosine decay; returns the loss per optimizer step.
@@ -138,9 +114,9 @@ def train_loop(
     examples per step, so a step covers d.world * grad_accum examples, and DDP
     averages the gradients: the same update one process makes with grad_accum
     multiplied by d.world. The loss is the mean of the examples' losses (each the mean
-    over its labeled tokens), however they're grouped into passes (`batch_tokens`).
-    With `checkpoint_above`, a model loaded with activation checkpointing uses it only
-    for passes over that many padded tokens. An example's thumbnails go in as pixel
+    over its labeled tokens), one example per forward pass. With `checkpoint_above`, a
+    model loaded with activation checkpointing uses it only for examples over that many
+    tokens. An example's thumbnails go in as pixel
     inputs (`vision`).
     """
     from torch.nn.parallel import DistributedDataParallel
@@ -176,30 +152,27 @@ def train_loop(
 
     losses: list[float] = []
     t0 = time.time()
-    tokens = padded = 0
+    tokens = 0
     for step in range(steps):
         total = 0.0
-        groups = micro_batches([data[draw()] for _ in range(grad_accum)], batch_tokens)
-        for j, group in enumerate(groups):
-            ids, labels = pad_batch(group, d.device)
-            shas = [sha for t in group for sha in t.images]
+        for j in range(grad_accum):
+            t = data[draw()]
+            ids, labels = pad_batch([t], d.device)
             images = {}
-            if shas:
+            if t.images:
                 if vision is None:
                     raise ValueError("an example with thumbnails, and no vision model")
-                images = {k: v.to(d.device) for k, v in vision.inputs(shas).items()}
+                images = {k: v.to(d.device) for k, v in vision.inputs(t.images).items()}
             if checkpoint_above:
                 set_checkpointing(model, ids.numel() > checkpoint_above)
-            last = j == len(groups) - 1
-            # Gradients are averaged across processes on the last pass only (processes
-            # may make different numbers of passes).
+            last = j == grad_accum - 1
+            # Gradients are averaged across processes on the last pass only.
             with contextlib.nullcontext() if ddp is None or last else ddp.no_sync():
                 with torch.autocast(d.device.type, dtype=torch.bfloat16):
-                    loss = net(ids, labels, images) * len(group) / grad_accum
+                    loss = net(ids, labels, images) / grad_accum
                 loss.backward()
             total += loss.item()
-            tokens += sum(len(t.input_ids) for t in group)
-            padded += ids.numel()
+            tokens += len(t.input_ids)
         torch.nn.utils.clip_grad_norm_(params, 1.0)
         opt.step()
         sched.step()
@@ -213,7 +186,7 @@ def train_loop(
                 print(
                     f"step {step + 1}/{steps}  loss {sum(recent) / len(recent):.4f}  "
                     f"lr {sched.get_last_lr()[0]:.2e}  {seen / (time.time() - t0):.0f} tok/s  "
-                    f"padding {1 - tokens / max(1, padded):.0%}  peak {mem:.1f} GiB (rank 0)",
+                    f"peak {mem:.1f} GiB (rank 0)",
                     flush=True,
                 )
     return losses
@@ -280,7 +253,6 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
         seed=args.seed,
         log_every=args.log_every,
         vision=vision,
-        batch_tokens=args.batch_tokens,
         checkpoint_above=args.checkpoint_above if args.gradient_checkpointing else 0,
     )
     if d.main:
@@ -303,7 +275,6 @@ def _main(args: argparse.Namespace, d: Dist) -> int:
             "four_bit": args.four_bit,
             "gradient_checkpointing": args.gradient_checkpointing,
             "checkpoint_above": args.checkpoint_above,
-            "batch_tokens": args.batch_tokens,
             "peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 1) if d.cuda else None,
             "max_length": args.max_length,
             "first_loss": losses[0],

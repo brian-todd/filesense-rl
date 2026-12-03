@@ -10,15 +10,12 @@ from filesense_rl.schema.base import SpecModel
 
 
 class EnvConfig(SpecModel):
-    """The environment's settings: observation, sandbox, limits, and read mode."""
+    """The environment's settings: limits, read mode, and what a peek shows."""
 
-    observation: Literal["listing", "tools"] = "tools"
-    sandbox: Literal["docker", "bwrap"] = "docker"
     max_steps: int = Field(default=40, ge=1)
     command_timeout_s: float = Field(default=10.0, gt=0)
     read_mode: Literal["none", "sample", "full"] = "sample"  # full = no read budget
     read_budget: int = Field(default=8, ge=0)
-    sample_strategy: Literal["sequential", "random", "stratified", "agent"] = "stratified"
     # What a peek shows: text; a thumbnail where the file can be drawn; or text unless
     # the call asks for a thumbnail (`peek --image PATH`).
     peek_render: Literal["text", "image", "choice"] = "text"

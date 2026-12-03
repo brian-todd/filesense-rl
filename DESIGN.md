@@ -85,8 +85,9 @@ rewards change; the manifest records the commit.
 - **SFT** (`train/sft.py`): LoRA (rank 16, all linear layers including Qwen3.5's linear-attention
   projections; `--four-bit` for QLoRA), loss on assistant turns only, the LM head run only at
   labeled positions (prompts are 6–8k tokens, replies short). Thumbnails are expanded to the
-  model's image tokens (252 pad tokens per page) with the vision tower frozen. Speed options:
-  `--checkpoint-above N` and `--batch-tokens N`.
+  model's image tokens (252 pad tokens per page) with the vision tower frozen.
+  `--checkpoint-above N` checkpoints activations only for examples over N tokens (the
+  run used 12288); grouping examples into padded batches was tried and dropped (5% slower).
 - **Chat format** (`train/chat.py`): Qwen3.5's template reads `reasoning_content`, writes tool
   calls as XML (`<function=peek><parameter=args>[...]`), and opens `<think>` in the prompt, so a
   reply is parsed with the open thought put back.

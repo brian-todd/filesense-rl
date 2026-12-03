@@ -80,15 +80,6 @@ ssh lambda 'tail -f ~/smoke.out'                                              # 
 
 Its SFT `tok/s`, GRPO `step_time`, and eval `tasks so far` times size the run.
 
-Optional: SFT speed in four setups (10 steps each; see the
-script's header). Start the run with the fastest setup that didn't run out of memory,
-using the settings the header gives for it.
-
-```sh
-ssh lambda 'cd ~/filesense-rl && nohup bash scripts/lambda/sft_speed.sh > ~/speed.out 2>&1 < /dev/null &'
-ssh lambda 'tail -f ~/speed.out'                                              # ends with SPEED DONE
-```
-
 ## 6. The run (dev machine)
 
 ```sh
@@ -98,7 +89,7 @@ ssh lambda 'tail -f ~/run.out'                                                # 
 
 Settings (environment): `MODEL`, `GPUS` (all), `SFT_BATCH` (32, or the nearest multiple
 of `GPUS`), `SFT_STEPS` (320 = about one epoch), `GRPO_STEPS` (100), `GRPO_TASKS` (1024),
-`EVAL_LIMIT` (all 192 tasks; 26 = 2 per family, the first runs' sets), `SFT_MAX_LENGTH` (16384), `SFT_CHECKPOINTING` (1; 0 is faster but needs more memory), `SFT_CHECKPOINT_ABOVE` (0; N checkpoints only passes over N tokens), `SFT_BATCH_TOKENS` (0; N groups a step's examples into padded passes of up to N tokens), `BASE_EVAL` (1; 0 skips the untrained model's eval), `EVAL_EXTRA` (e.g. `--max-new-tokens 512`). SFT time ≈ steps × 32 × 7,200 tokens ÷
+`EVAL_LIMIT` (all 192 tasks; 26 = 2 per family, the first runs' sets), `SFT_MAX_LENGTH` (16384), `SFT_CHECKPOINTING` (1; 0 is faster but needs more memory), `SFT_CHECKPOINT_ABOVE` (12288, as in the Qwen3.5 run: peak 33 GiB on an A6000; 0 checkpoints every pass), `BASE_EVAL` (1; 0 skips the untrained model's eval), `EVAL_EXTRA` (e.g. `--max-new-tokens 512`). SFT time ≈ steps × 32 × 7,200 tokens ÷
 tokens per second.
 
 ## 7. Copy results back (dev machine)

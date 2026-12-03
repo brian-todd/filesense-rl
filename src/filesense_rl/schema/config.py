@@ -1,12 +1,12 @@
-"""Generation config (mirrors the `world:` and `tree:` sections of the YAML config).
+"""Generation config: the world (personas, timelines) and tree shape and noise.
 
-Left out until they are needed: `world.llm` (no teacher model yet), `persona_source:
-personahub`, and `tree.metadata_level` (xattrs are not materialized yet).
+Left out until they are needed: a teacher model, PersonaHub personas, and a metadata
+level (xattrs are not materialized yet).
 """
 
 from __future__ import annotations
 
-from typing import Literal, Self
+from typing import Self
 
 from pydantic import Field, field_validator, model_validator
 
@@ -29,7 +29,6 @@ class NoiseConfig(SpecModel):
 
 class WorldConfig(SpecModel):
     archetypes: list[Archetype] = Field(default_factory=_train_archetypes)
-    persona_source: Literal["templates"] = "templates"
     timeline_years: tuple[int, int] = (2021, 2026)  # inclusive; the tree's now is in the last
 
     @field_validator("archetypes")

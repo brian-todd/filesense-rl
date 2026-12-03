@@ -36,8 +36,6 @@ and never committed. Adapters trained from them carry the base model's license.
   the data root's cache (`cache/hf`), never the repository; rented machines download
   their own copy (`scripts/lambda/setup.sh`). Adapters pushed to the Hub name it as their
   base model.
-- **Earlier runs** (no longer used): `Qwen/Qwen2.5-0.5B-Instruct` and
-  `google/gemma-4-E2B-it`, both Apache-2.0 (see DESIGN.md, Results so far).
 
 ## Dropped sources
 
