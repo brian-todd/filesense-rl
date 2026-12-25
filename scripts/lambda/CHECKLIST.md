@@ -115,7 +115,8 @@ On the dev machine:
 | Progress at a glance | `ssh lambda "grep -aE '(^\|:[0-9]{2} )(== \|step )\|step_time\|tasks so far' ~/run.out \| tail -5"` |
 | Still running? | `ssh lambda 'pgrep -af train.small'` (nothing printed: it has ended) |
 | Stop the run | `ssh lambda 'pkill -f train.small; pkill -f torch.distributed.run'`, then clear sandboxes (below) |
-| Resume it (finished stages kept) | step 6's command with `run.sh /data/projects/filesense-rl/checkpoints/run-<time>` and the new settings |
+| Resume it (finished stages kept) | step 6's command with `run.sh /data/projects/filesense-rl/checkpoints/run-<time>` and the new settings. An unfinished stage starts over, except GRPO with `grpo/checkpoint-<step>` in it: the run stops until you copy those back and delete `grpo/` |
+| GRPO's latest adapter, mid-run | `grpo/checkpoint-<step>` (every 25 steps, the last 2 kept); copy it back with step 7's `rsync` before terminating |
 | GPU use | `ssh lambda nvidia-smi` |
 | Disk | `ssh lambda df -h /data/projects/filesense-rl/` |
 | Results so far (any time) | step 7's `rsync` |

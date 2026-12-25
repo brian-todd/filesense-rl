@@ -91,7 +91,8 @@ rewards change; the manifest records the commit.
   calls as XML (`<function=peek><parameter=args>[...]`), and opens `<think>` in the prompt, so a
   reply is parsed with the open thought put back.
 - **GRPO** (`train/grpo.py`): TRL's GRPOTrainer on one-shot A–F tasks, each completion scored in
-  its own sandbox.
+  its own sandbox. The adapter is also saved every 25 steps (`grpo/checkpoint-<step>`, the last
+  2 kept), so a run that dies late leaves one; `--resume` won't delete them.
 - **Eval** (`eval/report.py`, `filesense eval`): greedy replies, accuracy and reward per family,
   accuracy by files peeked, what doing nothing scores, and each task's GPU time and capped
   replies. Eval sets use their own seeds (9000 and up): `eval-id-life-78`, `eval-id-template-36`,

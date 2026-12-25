@@ -11,8 +11,10 @@ usually from an SFT adapter:
 Tasks are generated on template trees, on the train split, with their own seed (not the
 SFT or eval seeds). Prompts longer than --max-prompt-tokens are left out, to fit small
 GPUs. The adapter, the reward per step, and grpo_meta.json are written to --out (required
-with several processes). On several GPUs, TRL spreads each step's prompt groups over the
-processes, and each process runs its own completions' sandboxes (--workers each).
+with several processes), and an adapter every --save-every steps to <out>/checkpoint-<step>
+(the last 2 kept; training doesn't resume from them). On several GPUs, TRL spreads each
+step's prompt groups over the processes, and each process runs its own completions'
+sandboxes (--workers each).
 """
 
 from __future__ import annotations
@@ -58,7 +60,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--beta", type=float, default=0.0, help="KL weight (0: no reference model)")
     p.add_argument("--lora-r", type=int, default=16, help="LoRA rank when no --adapter")
     p.add_argument("--workers", type=int, default=8, help="parallel sandboxes")
+    p.add_argument(
+        "--save-every",
+        type=int,
+        default=25,
+        help="also save the adapter every N steps, keeping the last 2 (0: only at the end)",
+    )
     return p.parse_args(argv)
+
+
+def save_args(every: int) -> dict[str, Any]:
+    """GRPOConfig's saving: <out>/checkpoint-<step> every `every` steps, the last 2 kept,
+    so a run that dies late still leaves an adapter. The final one goes to <out> itself."""
+    if every <= 0:
+        return {"save_strategy": "no"}
+    return {"save_strategy": "steps", "save_steps": every, "save_total_limit": 2}
 
 
 def completion_text(completion: Any, opened: str = "") -> str:
@@ -132,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
         # so skip DDP's per-step search for unused ones.
         ddp_find_unused_parameters=False,
         logging_steps=1,
-        save_strategy="no",
+        **save_args(args.save_every),
         report_to="none",
         seed=args.seed,
     )
@@ -164,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
         "processes": d.world,
         "lr": args.lr,
         "beta": args.beta,
+        "save_every": args.save_every,
         "reward_curve": curve,
         "seconds": round(time.time() - t0),
     }

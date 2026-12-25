@@ -81,6 +81,20 @@ DONE = {  # a stage is done once this file exists in its directory
 }
 
 
+def clear_stage(d: Path) -> None:
+    """Delete an unfinished stage's directory, so it starts over, but never one holding
+    checkpoints (GRPO's checkpoint-<step>): those may be all that's left of a long run."""
+    if not d.exists():
+        return
+    kept = sorted(p.name for p in d.glob("checkpoint-*"))
+    if kept:
+        raise SystemExit(
+            f"{d} is unfinished but holds {', '.join(kept)}: copy them somewhere safe and "
+            "delete the directory to run the stage again"
+        )
+    shutil.rmtree(d)
+
+
 def eval_sets() -> list[Path]:
     dirs = []
     for name, gen_args in EVAL_SETS.items():
@@ -147,8 +161,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.resume and (d / DONE[name]).exists():
             print(f"== {name}: done already", flush=True)
             return False
-        if d.exists():
-            shutil.rmtree(d)
+        clear_stage(d)
         print(f"== {name} ({time.time() - t0:.0f}s)", flush=True)
         return True
 
