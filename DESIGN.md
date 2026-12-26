@@ -214,9 +214,11 @@ Metadata heuristic, no peeks: G 0.825, H 0.732, I 0.973, J 0.917, K 0.747, L 0.7
 hid the name, G falls to chance and K to 0.22). M: oracle 0.931, no-op 0.632, rename-all 0.404,
 flatten and one-folder 0.254, random 0.197; delete-all hard-fails every task.
 
-**SFT data** (`seed0-life9100-template1800-v4`, 2026-12-01): 10,610 examples from 10,900 tasks,
-465 with a slip and 892 with thumbnails, built in ~23 minutes on 8 sandboxes. Tool episodes'
-mean reward is 0.98–0.99 on G–L and 0.75 on M.
+**SFT data** (`seed0-life9100-template1800-v5`, 2026-12-26): 10,787 examples from 10,900 tasks,
+477 with a slip and 913 with thumbnails, built in ~28 minutes on 8 sandboxes. K keeps all 700
+tasks (v4: 525), 48 of them best guesses (18 in the right folder); H drops 23, L 86 and M 4 for
+no evidence or a low score. Tool episodes' mean reward is 0.97–0.99 on G–J and L, 0.91 on K
+(the guesses) and 0.73 on M. v4 (2026-12-01, 10,610 examples) trained the runs below.
 
 **Runs** (accuracy on the first 26 tasks of each eval set: id-life / id-template / kebab-life):
 
@@ -249,7 +251,9 @@ SFT data never shows the budget running out.
 
 ## Roadmap
 
-- **Rebuild the SFT data (v5) and retrain SFT** for the stuck rule and K by content.
+- **Retrain SFT and GRPO on the v5 data** (stuck rule, K by content) and compare with
+  run-20261202-225934 on the same tasks (the regenerated eval sets match the old ones task for
+  task).
 - `causal_conv1d` isn't installed, so Qwen3.5's linear-attention layers decode with a slow
   reference implementation (a new dependency: needs approval).
 - **Tool-episode GRPO (G–M)** through `ToolEnv`. Revisit step costs first: on M the oracle gains

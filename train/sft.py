@@ -39,7 +39,7 @@ from .model import Tokenized, assistant_loss, load_model, pad_batch, set_checkpo
 from .tokcache import tokenized
 from .vision import Vision, vision_for
 
-DEFAULT_DATA = Path("/data/projects/filesense-rl/sft/seed0-life9100-template1800-v4")
+DEFAULT_DATA = Path("/data/projects/filesense-rl/sft/seed0-life9100-template1800-v5")
 CHECKPOINTS = Path("/data/projects/filesense-rl/checkpoints")
 BASE_MODEL = "Qwen/Qwen3.5-0.8B"
 
