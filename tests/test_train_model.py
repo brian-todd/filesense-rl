@@ -278,6 +278,51 @@ def test_generator_shows_the_episodes_thumbnails(qwen35_tok, tmp_path, monkeypat
     assert (tokens == 6) == (capped == 2)
 
 
+class RunOn:
+    """A stand-in model that replies `reply` and then, like Qwen3.5 when nothing stops
+    it, runs on into a turn it invents; it stops where generate's eos_token_id says,
+    as transformers does."""
+
+    def __init__(self, tok, reply: str, eos: int) -> None:
+        self.tok, self.device = tok, torch.device("cpu")
+        self.generation_config = transformers.GenerationConfig(eos_token_id=eos)
+        run_on = "<|im_start|>user\nan invented turn<|im_end|>\n" * 50
+        self.ids = tok(reply + run_on, add_special_tokens=False).input_ids
+
+    def generate(self, input_ids, max_new_tokens, eos_token_id, **_kw):
+        out = self.ids[:max_new_tokens]
+        stop = next((i for i, t in enumerate(out) if t in eos_token_id), None)
+        new = out if stop is None else out[: stop + 1]
+        return torch.cat([input_ids, torch.tensor([new])], dim=1)
+
+
+def test_a_reply_ends_at_the_end_of_its_turn(qwen35_tok) -> None:
+    """Qwen3.5 declares only <|endoftext|>; eval must also stop at <|im_end|>, or every
+    tool turn runs to max_new_tokens (the 2026-12-25 run's 30-45 minute episodes)."""
+    tok = qwen35_tok
+    endoftext, im_end = tok.convert_tokens_to_ids(["<|endoftext|>", "<|im_end|>"])
+    call = '<function=ls>\n<parameter=args>\n["."]\n</parameter>\n</function>'
+    reply = f"<tool_call>\n{call}\n</tool_call><|im_end|>"
+    model = RunOn(tok, reply, eos=endoftext)
+    assert tm.stop_ids(model, tok) == [im_end, endoftext]
+    gen = tm.Generator(model, tok, max_new_tokens=400)
+    text = gen.reply([{"role": "user", "content": "List my home folder."}], None)
+    assert text.endswith("</tool_call><|im_end|>")
+    assert "invented" not in text
+    replies, tokens, capped = gen.counts()
+    assert (replies, capped) == (1, 0)
+    assert tokens == len(tok(reply, add_special_tokens=False).input_ids)
+
+
+def test_stop_ids_keep_what_the_model_declares(qwen35_tok) -> None:
+    im_end = qwen35_tok.convert_tokens_to_ids("<|im_end|>")
+    for declared, want in ((None, [im_end]), (im_end, [im_end]), ([5, im_end], [5, im_end]),
+                           ([5], [im_end, 5])):  # fmt: skip
+        model = RunOn(qwen35_tok, "", eos=5)
+        model.generation_config.eos_token_id = declared
+        assert tm.stop_ids(model, qwen35_tok) == want
+
+
 def test_qwen35_labels_are_the_assistant_turns(qwen35_tok) -> None:
     """With thinking, the generation prompt opens the thought (`<think>\\n`), so a
     turn's labels start at the rationale; without, at the call or answer."""

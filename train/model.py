@@ -265,6 +265,17 @@ def set_checkpointing(model: Any, on: bool) -> None:
 # ---------------------------------------------------------------- generation --
 
 
+def stop_ids(model: Any, tok: PreTrainedTokenizerBase) -> list[int]:
+    """Token ids that end a reply: the tokenizer's end of turn (Qwen3.5's `<|im_end|>`)
+    and any end the model declares. Qwen3.5 ships no generation_config.json, so its model
+    declares only `<|endoftext|>`: without the end of turn, a reply runs on into turns the
+    model invents, to max_new_tokens (TRL's GRPO adds it the same way)."""
+    declared = model.generation_config.eos_token_id
+    ids = [declared] if isinstance(declared, int) else list(declared or [])
+    turn = tok.eos_token_id
+    return ids if turn is None or turn in ids else [turn, *ids]
+
+
 @dataclass
 class Generator:
     """Greedy replies from a model, for eval (and as GRPO's reference format)."""
@@ -311,6 +322,7 @@ class Generator:
             max_new_tokens=self.max_new_tokens,
             do_sample=False,
             pad_token_id=self.tok.pad_token_id,
+            eos_token_id=stop_ids(self.model, self.tok),
             **kw,
         )
         n = out.shape[1] - ids.shape[1]

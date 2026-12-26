@@ -178,6 +178,11 @@ w_f = 0.3.
   sandbox), and options nothing passed. Earlier plans are in git history.
 - **First Hub release** (2026-12-26): the 2026-12-25 GRPO adapter, public, PolyForm
   Noncommercial: `brian-todd/filesense-qwen3.5-0.8b-lora`.
+- **Stop replies at the end of the turn** (2026-12-26): Qwen3.5 ships no generation_config.json,
+  so its model declares only `<|endoftext|>`, and eval's `generate` ran past `<|im_end|>` into
+  turns the model invented, to max_new_tokens. Parsing already cut replies at `<|im_end|>`
+  (greedy, so actions and scores are unchanged), but a tool turn took 1,024 tokens, not ~50.
+  `Generator` now also stops at the tokenizer's end of turn (`stop_ids`), as TRL's GRPO does.
 - **Timebox evals on rented GPUs** (2026-12-25): eval generates one reply at a time per GPU, so
   long episodes leave expensive GPUs mostly idle (15–25% use). The SFT eval was stopped after an
   hour at 189 of 192 tasks (rows merged by hand, `eval-sft/PARTIAL.json`), and M was left out of
@@ -217,14 +222,19 @@ and acts narrowly on "old stuff" (6 of 6), and asks nowhere else; one template F
 deletes everything older than a year, `.ssh` included. E stays weakest (id-life 0.42 → 0.67,
 kebab-life 0.39). M after SFT: 0.63 against 0.57 for doing nothing on id-life (reward −0.02
 after costs), 0.81 against 0.69 on kebab-life. No peek asked for a thumbnail (0 of 50). The SFT
-eval took 295 GPU-minutes, mostly M episodes of 30–45 minutes in which most replies hit the
-1,024-token limit: the model thinks until it's cut off, then starts again on a longer context.
+eval took 295 GPU-minutes, for two reasons. Eval didn't stop replies at `<|im_end|>` (fixed
+2026-12-26, below), so most ran on to 1,024 tokens. And a few episodes loop on one action until
+the 40-call limit: 6 of 81 tool episodes after SFT (K and M; 77% of tool-episode time, mean score
+0.59 against 0.90) and 2 of 72 after GRPO (K; 73%, score 0). In each, the model keeps peeking
+after "read budget exhausted (8/8 peeks used)", or repeats one `peek` or `mv`, and never answers:
+SFT data never shows the budget running out.
 
 ## Roadmap
 
-- **Long thinking in tool episodes:** in M (and some K) episodes most replies hit the 1,024-token
-  limit. Fix before tool-episode GRPO: a thinking budget, or shorter rationales in the SFT data.
-  `causal_conv1d` isn't installed, so Qwen3.5's linear-attention layers decode with a slow
+- **Looping tool episodes:** a few K and M episodes repeat one call, or keep peeking past the
+  budget, until the 40-call limit, and never answer. Options: end an episode early on a repeated
+  call or an exhausted budget (the `OUT_OF_CALLS` message), and SFT examples where the budget
+  runs out and the model answers with its best guess. `causal_conv1d` isn't installed, so Qwen3.5's linear-attention layers decode with a slow
   reference implementation (a new dependency: needs approval).
 - **Tool-episode GRPO (G–M)** through `ToolEnv`. Revisit step costs first: on M the oracle gains
   +0.30 task score over doing nothing, but its calls and peeks cost ~0.2.
