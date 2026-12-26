@@ -176,6 +176,8 @@ w_f = 0.3.
 - **Keep only what the pipeline uses** (2026-12-03): removed the `gen` and `materialize`
   commands, tree-shape metrics, the host-side materializer (trees are only written in the
   sandbox), and options nothing passed. Earlier plans are in git history.
+- **First Hub release** (2026-12-26): the 2026-12-25 GRPO adapter, public, PolyForm
+  Noncommercial: `brian-todd/filesense-qwen3.5-0.8b-lora`.
 - **Timebox evals on rented GPUs** (2026-12-25): eval generates one reply at a time per GPU, so
   long episodes leave expensive GPUs mostly idle (15–25% use). The SFT eval was stopped after an
   hour at 189 of 192 tasks (rows merged by hand, `eval-sft/PARTIAL.json`), and M was left out of
@@ -220,8 +222,6 @@ eval took 295 GPU-minutes, mostly M episodes of 30–45 minutes in which most re
 
 ## Roadmap
 
-- **Push the Qwen3.5 GRPO adapter to the Hub** from the dev machine (`train/push.py`), private
-  first.
 - **Long thinking in tool episodes:** in M (and some K) episodes most replies hit the 1,024-token
   limit. Fix before tool-episode GRPO: a thinking budget, or shorter rationales in the SFT data.
   `causal_conv1d` isn't installed, so Qwen3.5's linear-attention layers decode with a slow

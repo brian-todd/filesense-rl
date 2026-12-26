@@ -4,7 +4,9 @@ FileSense generates synthetic personal filesystems with hidden ground truth, the
 language model to answer questions about them and reorganize them from metadata. One generator
 produces both supervised (SFT) data and the RL environment. See [DESIGN.md](DESIGN.md) for the design.
 
-**Status:** early development. This is a non-commercial research project.
+**Status:** early development. This is a non-commercial research project. The first trained
+adapter (Qwen3.5-0.8B, SFT + GRPO) is on the Hub:
+[brian-todd/filesense-qwen3.5-0.8b-lora](https://huggingface.co/brian-todd/filesense-qwen3.5-0.8b-lora).
 
 ## How it works
 
