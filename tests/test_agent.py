@@ -5,8 +5,16 @@ from collections.abc import Sequence
 import pytest
 
 from filesense_rl.content.resolve import Preview
-from filesense_rl.env.agent import Action, Answer, ToolCall, env_for, run_agent
-from filesense_rl.schema import AnswerKey, EnvConfig, FileSpec, RewardConfig, Task, TreeSpec
+from filesense_rl.env.agent import REPEATS, Action, Answer, ToolCall, env_for, run_agent, stuck
+from filesense_rl.schema import (
+    AnswerKey,
+    EnvConfig,
+    FileSpec,
+    RewardConfig,
+    StepResult,
+    Task,
+    TreeSpec,
+)
 
 from .factories import file, tree
 
@@ -88,12 +96,15 @@ def test_peek_then_answer_pays_for_the_peek(sandbox_image: str) -> None:
 
 
 def test_budget_and_errors_cost(sandbox_image: str) -> None:
-    actions = [PEEK, PEEK, PEEK, ToolCall("ls", ["nope"]), Answer("receipt")]
+    """A failed call and a peek past the budget each cost error_cost; the refused peek
+    ends the episode (stuck), and the next turn answers."""
+    actions = [ToolCall("ls", ["nope"]), PEEK, PEEK, PEEK, Answer("receipt")]
     ep = run_agent(
         spec(), task(budget=2), KEY, scripted(actions), resolver=resolver, image=sandbox_image
     )
-    assert [s.peeked for s in ep.steps] == [True, True, False, False]
-    assert ep.steps[2].refused is not None
+    assert [s.peeked for s in ep.steps] == [False, True, True, False]
+    assert ep.steps[3].refused is not None
+    assert ep.answer == "receipt"
     want = 1.0 - 2 * R.peek_cost - 4 * R.step_cost - 2 * R.error_cost
     assert ep.score.reward == pytest.approx(want)
     none = run_agent(
@@ -133,3 +144,28 @@ def test_step_limit_ends_without_an_answer(sandbox_image: str) -> None:
     )
     assert (len(late.steps), late.answer) == (3, "receipt")
     assert late.score.reward == pytest.approx(1.0 - 3 * R.step_cost)
+
+
+def step(tool: str, *argv: str, refused: str | None = None) -> StepResult:
+    return StepResult(index=0, tool=tool, argv=list(argv), stdout="", stderr="",
+                      exit_code=None if refused else 0, refused=refused)  # fmt: skip
+
+
+def test_stuck_on_a_spent_budget_or_a_repeated_call() -> None:
+    ls = step("ls", "Documents")
+    assert not stuck([])
+    assert not stuck([ls] * (REPEATS - 1))
+    assert stuck([ls] * REPEATS)
+    assert not stuck([ls, ls, step("ls", "Downloads")])  # in a row only
+    assert not stuck([ls, step("ls", "Downloads"), ls])
+    assert stuck([ls, step("peek", "a.pdf", refused="read budget exhausted (8/8 peeks used)")])
+    assert not stuck([step("peek", "a b", refused="peek is disabled (read_mode: none)")])
+
+
+def test_a_looping_episode_ends_and_answers(sandbox_image: str) -> None:
+    """The same call REPEATS times in a row ends the episode; the next turn must answer."""
+    ls = ToolCall("ls", ["Downloads"])
+    actions = [*[ls] * REPEATS, Answer("receipt")]
+    ep = run_agent(spec(), task(), KEY, scripted(actions), image=sandbox_image)
+    assert len(ep.steps) == REPEATS
+    assert ep.answer == "receipt"

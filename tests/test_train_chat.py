@@ -146,6 +146,34 @@ def test_history_says_when_the_calls_run_out() -> None:
     assert before[-1]["content"] == "INVOICE\n"
 
 
+def test_a_stuck_episode_says_answer_now_in_training_and_at_eval() -> None:
+    """A peek refused for the spent budget ends the episode: the SFT example's last result
+    and eval's history both end with OUT_OF_CALLS (whatever the step limit), so the model
+    trains on what it will see. The refused peek is context, not a label."""
+    refused = "read budget exhausted (1/1 peeks used)"
+    actions: list[Any] = [
+        ToolCall("peek", ["a.pdf"], "Peek a."),
+        ToolCall("peek", ["b.pdf"], "Not a.pdf; I'll try the next one.", mistake=True),
+        Answer("b.pdf\n", "Out of peeks; my best guess."),
+    ]
+    steps = [
+        StepResult(index=0, tool="peek", argv=["a.pdf"], stdout="A\n", stderr="",
+                   exit_code=0, peeked=True),
+        StepResult(index=1, tool="peek", argv=["b.pdf"], stdout="", stderr=refused + "\n",
+                   exit_code=None, refused=refused),
+    ]  # fmt: skip
+    ex = episode_example(
+        task_id="K.x", family="K", prompt=PROMPT, actions=actions, steps=steps, score=0.0
+    )
+    trained, _ = model_messages(ex, thinking=True)
+    want = refused + "\n[refused]\n" + OUT_OF_CALLS
+    assert trained[-2] == {"role": "tool", "content": want}
+    assert [m.train for m in ex.messages if m.role == "assistant"] == [True, False, True]
+    seen = history(PROMPT, actions[:2], steps, thinking=True, limit=40)
+    assert seen[-1] == trained[-2]
+    assert seen == trained[:-1]
+
+
 QWEN35_CALL = (
     "Peek it.\n</think>\n\n<tool_call>\n<function=peek>\n<parameter=args>\n"
     '["--image", "Downloads/a b.pdf"]\n</parameter>\n</function>\n</tool_call><|im_end|>'

@@ -62,6 +62,9 @@ def truncate(text: str, limit: int) -> tuple[str, bool]:
     return "".join(kept) + f"[… {len(lines) - len(kept)} more lines]\n", True
 
 
+BUDGET_EXHAUSTED = "read budget exhausted"  # how a peek past the budget is refused
+
+
 class ToolEnv:
     """One episode of multi-turn tool use. Owns step counting and the read budget."""
 
@@ -175,7 +178,7 @@ class ToolEnv:
         if mode == "none":
             return self._refused(index, "peek", args, "peek is disabled (read_mode: none)")
         if mode == "sample" and self.peeks_used >= self.cfg.read_budget:
-            why = f"read budget exhausted ({self.peeks_used}/{self.cfg.read_budget} peeks used)"
+            why = f"{BUDGET_EXHAUSTED} ({self.peeks_used}/{self.cfg.read_budget} peeks used)"
             return self._refused(index, "peek", args, why)
         asked = bool(args) and args[0] == IMAGE_FLAG
         if asked and self.cfg.peek_render == "text":

@@ -2,8 +2,10 @@
 
 A policy sees the steps so far and returns the next action: a `ToolCall` (run through
 `ToolEnv`, so read_mode, the read budget, and the step limit apply) or an `Answer`, which
-ends the episode. At the step limit the policy gets one last turn, in which only an
-answer counts; an episode that loses its sandbox ends with no answer. The sandbox starts
+ends the episode. At the step limit, or once the episode is stuck (`stuck`: a peek
+refused for the spent budget, or one call made REPEATS times in a row), the policy gets one
+last turn, in which only an answer counts; an episode that loses its sandbox ends with no
+answer. The sandbox starts
 on the first tool call, so a policy that answers at once (the oracle, a metadata
 baseline) needs no Docker.
 
@@ -23,7 +25,7 @@ from dataclasses import dataclass, replace
 from filesense_rl.content.resolve import Resolver, no_content
 from filesense_rl.content.thumbnail import ThumbStore
 from filesense_rl.env.docker import DockerSandbox
-from filesense_rl.env.tools import ToolEnv
+from filesense_rl.env.tools import BUDGET_EXHAUSTED, ToolEnv
 from filesense_rl.rewards.verify import Outcome, Score, score, untouched
 from filesense_rl.schema import AnswerKey, EnvConfig, RewardConfig, StepResult, Task, TreeSpec
 
@@ -40,6 +42,7 @@ class ToolCall:
 class Answer:
     text: str
     why: str | None = None
+    guess: bool = False  # a best guess on too little evidence: SFT keeps it whatever it scores
 
 
 Action = ToolCall | Answer
@@ -70,6 +73,22 @@ class AgentEpisode:
     @property
     def peeks(self) -> int:
         return sum(s.peeked for s in self.steps)
+
+
+REPEATS = 3  # the same call this many times in a row ends an episode
+
+
+def stuck(steps: list[StepResult]) -> bool:
+    """Whether an episode is going nowhere, so its next turn must answer: its last call was
+    a peek refused for the spent budget, or the last REPEATS calls were the same call.
+    (Small models loop: a peek of one file 39 times, or past the budget, never answering.)"""
+    if not steps:
+        return False
+    last = steps[-1]
+    if last.refused is not None and last.refused.startswith(BUDGET_EXHAUSTED):
+        return True
+    tail = steps[-REPEATS:]
+    return len(tail) == REPEATS and all((s.tool, s.argv) == (last.tool, last.argv) for s in tail)
 
 
 def env_for(task: Task, base: EnvConfig | None = None) -> EnvConfig:
@@ -112,10 +131,10 @@ def run_agent(
                 sandbox = stack.enter_context(DockerSandbox(spec, cfg, image=image))
                 tools = ToolEnv(sandbox, resolver, thumbs)
             steps.append(tools.call(action.tool, list(action.args)))
-            if tools.done:
+            if tools.done or stuck(steps):
                 break
         if answer is None and (tools is None or tools.sandbox.alive):
-            last = policy(list(steps))  # out of steps: time to answer
+            last = policy(list(steps))  # out of steps, or stuck: time to answer
             answer = last.text if isinstance(last, Answer) else None
         if tools is None:
             outcome = untouched(spec)

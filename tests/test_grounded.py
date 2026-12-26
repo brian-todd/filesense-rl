@@ -10,7 +10,7 @@ from filesense_rl.env.agent import Answer, Recorder, ToolCall, run_agents
 from filesense_rl.render.chat import episode_example
 from filesense_rl.render.leak import leaks
 from filesense_rl.render.prompt import episode_messages
-from filesense_rl.schema import EnvConfig, GroupingPayload, StepResult
+from filesense_rl.schema import AnswerPayload, EnvConfig, GroupingPayload, StepResult
 from filesense_rl.solvers.grounded import (
     FIX_BARE_NAME,
     FIX_TWO_PATHS,
@@ -77,12 +77,14 @@ def episodes(sandbox_image: str, tmp_path_factory: pytest.TempPathFactory):
 def test_scores_budget_and_no_leaks(episodes) -> None:
     limit = EnvConfig().max_steps
     for r, rec, e in episodes:
+        final = rec.actions[-1]
+        assert isinstance(final, Answer)
         assert e.score.hard_fail is None, r.task.id
-        assert e.score.task_score >= MIN_TASK_SCORE, (r.task.id, e.score)
         assert e.peeks <= READ_BUDGET
         assert len(e.steps) < limit
         assert all(s.ok for s in e.steps), (r.task.id, [s for s in e.steps if not s.ok])
-        assert isinstance(rec.actions[-1], Answer)
+        if not final.guess:  # a best guess may be wrong
+            assert e.score.task_score >= MIN_TASK_SCORE, (r.task.id, e.score)
         assert all(a.why for a in rec.actions if a is not rec.actions[-1] or r.task.family != "M")
         ex = episode_example(
             task_id=r.task.id,
@@ -155,7 +157,9 @@ def test_find_searches_then_answers_from_a_name_only_when_one_name_matches(
         assert search.args[:2] == [".", "-ipath"]
         word = search.args[2].strip("*")
         assert word in r.task.instruction.lower()
-        assert word in target.lower()
+        if word not in target.lower():  # no word of the request is in its path
+            seen.add("by content")
+            continue  # test_find_by_content_peeks_nameless_files
         found = StepResult(index=0, tool="find", argv=search.args, stdout="", stderr="",
                            exit_code=0, peeked=False)  # fmt: skip
         then = policy([found])
@@ -172,7 +176,73 @@ def test_find_searches_then_answers_from_a_name_only_when_one_name_matches(
             assert not named, (r.task.id, named)  # "no file name matches" must be true
             assert word in then.args[0].lower()  # it peeks a file the search found
             seen.add("search")
-    assert {"name", "search"} <= seen
+    assert {"name", "search", "by content"} <= seen
+
+
+def _plays(policy) -> list:
+    """A staged policy's actions, played against stand-in results (K's plan doesn't
+    depend on what its calls return)."""
+    actions: list = []
+    steps: list[StepResult] = []
+    while not actions or not isinstance(actions[-1], Answer):
+        actions.append(policy(steps))
+        steps.append(StepResult(index=len(steps), tool="ls", argv=[], stdout="", stderr="",
+                                exit_code=0))  # fmt: skip
+    return actions
+
+
+def test_find_by_content_peeks_nameless_files(sandbox_image: str, tmp_path: Path) -> None:
+    """K with no word of the request in its file's path: the search, then peeks of the
+    files whose names say nothing, in listing order (Downloads, Desktop, Documents first),
+    never chosen by the key; then the file whose content is it (1.0), or a best guess at a
+    folder (`guess`; half credit or none). No leaks, no hard fails."""
+    from filesense_rl.solvers.grounded import _Ctx, _nameless
+
+    resolver = Content(tmp_path)
+    picked: dict[bool, list[TaskRecord]] = {False: [], True: []}
+    for r in _tasks("K", 300):
+        policy = grounded_policy(r, resolver)
+        if policy is None:
+            continue
+        actions = _plays(policy)
+        target = r.key.typed_payload().answer[0]
+        if actions[0].args[2].strip("*") in target.lower():
+            continue  # the search can find it: not this case
+        final = actions[-1]
+        if len(picked[final.guess]) < 3:
+            picked[final.guess].append(r)
+        if all(len(v) == 3 for v in picked.values()):
+            break
+    assert all(len(v) == 3 for v in picked.values()), {k: len(v) for k, v in picked.items()}
+    records = [*picked[False], *picked[True]]
+    policies = [grounded_policy(r, resolver) for r in records]
+    recorders = [Recorder(p) for p in policies if p is not None]
+    items = [(r.spec, r.task, r.key, rec) for r, rec in zip(records, recorders, strict=True)]
+    eps = run_agents(items, resolver=resolver, image=sandbox_image)
+    for r, rec, e in zip(records, recorders, eps, strict=True):
+        final = rec.actions[-1]
+        assert isinstance(final, Answer)
+        payload = r.key.typed_payload()
+        assert isinstance(payload, AnswerPayload)
+        target = payload.answer[0]
+        assert e.score.hard_fail is None, r.task.id
+        assert all(s.ok for s in e.steps), r.task.id
+        assert e.steps[0].tool == "find"
+        peeked = [s.argv[0] for s in e.steps[1:]]
+        assert all(s.peeked for s in e.steps[1:])
+        nameless = _nameless(_Ctx(r, resolver, False))
+        assert peeked == nameless[: len(peeked)]  # the listing's order, not the key's
+        if final.guess:
+            assert target not in peeked
+            assert len(peeked) == min(READ_BUDGET, len(nameless))
+            assert e.score.task_score in (0.0, 0.5), (r.task.id, e.score)
+        else:
+            assert peeked[-1] == target
+            assert final.text == f"{target}\n"
+            assert e.score.task_score == 1.0
+        ex = episode_example(task_id=r.task.id, family="K", prompt=episode_messages(r.task, r.spec),
+                             actions=rec.actions, steps=e.steps, score=e.score.reward)  # fmt: skip
+        assert leaks(ex, r.spec, VOCAB) == [], r.task.id
 
 
 def test_explain_states_an_event_type_only_when_shown(tmp_path: Path) -> None:

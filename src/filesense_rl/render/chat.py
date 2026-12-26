@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from filesense_rl.env.agent import Answer, ToolCall
+from filesense_rl.env.agent import Answer, ToolCall, stuck
 from filesense_rl.schema import ContentPart, Message, SFTExample, StepResult
 
 READ_TOOLS = ("ls", "find", "stat", "du", "peek")
@@ -34,7 +34,8 @@ TOOL_HELP = {
 }
 
 NO_OUTPUT = "(no output)"
-# After the last tool call a step limit allows (at eval: the model's turn must answer).
+# After the last tool call a step limit allows, or once an episode is stuck
+# (`env.agent.stuck`): the model's next turn must answer.
 OUT_OF_CALLS = "[That was your last tool call. Answer now, with no tool call.]\n"
 
 
@@ -94,7 +95,8 @@ def trajectory_messages(
     steps: list[StepResult],
 ) -> tuple[list[Message], list[str]]:
     """A tool episode's messages and images: the prompt, then one assistant turn per
-    action (its rationale as reasoning), each tool call followed by its result."""
+    action (its rationale as reasoning), each tool call followed by its result. An episode
+    that ended stuck says so after its last result (OUT_OF_CALLS), as the model sees it."""
     if len(actions) != len(steps) + 1 or not isinstance(actions[-1], Answer):
         raise ValueError("an episode is one action per step, then an answer")
     msgs = opening(prompt)
@@ -113,7 +115,10 @@ def trajectory_messages(
                  "train": not action.mistake}
             )
         )  # fmt: skip
-        content = _text(result_text(step))
+        text = result_text(step)
+        if i + 1 == len(steps) and stuck(steps):
+            text = (text if text.endswith("\n") else text + "\n") + OUT_OF_CALLS
+        content = _text(text)
         if step.image is not None:
             content.append(ContentPart(type="image"))
             images.append(step.image)

@@ -13,7 +13,9 @@
 
 An example is kept only if it doesn't hard-fail, its task score is at least
 MIN_TASK_SCORE, its episode reached an answer within the step limit, and the leak check
-finds nothing. Examples are deduplicated by id.
+finds nothing. A best guess (`Answer.guess`: K's folder, when no file's content was it)
+is kept whatever it scores: filtering guesses by score would keep only the lucky ones,
+and teach where the key is, not the habit of answering. Examples are deduplicated by id.
 
     DIR/examples.jsonl   one SFTExample per line, canonical JSON, in task order
     DIR/manifest.json    how the set was made, and what was dropped and why
@@ -54,6 +56,7 @@ class Report:
     kept: Counter[str] = field(default_factory=Counter)
     dropped: Counter[tuple[str, str]] = field(default_factory=Counter)  # (family, why)
     slipped: Counter[str] = field(default_factory=Counter)  # kept, with a mistaken call
+    guessed: Counter[str] = field(default_factory=Counter)  # kept, ending in a best guess
 
     def drop(self, family: str, why: str) -> None:
         self.dropped[(family, why)] += 1
@@ -64,6 +67,7 @@ class Report:
             "kept": dict(sorted(self.kept.items())),
             "dropped": {f"{f} {why}": n for (f, why), n in sorted(self.dropped.items())},
             "slipped": dict(sorted(self.slipped.items())),
+            "guessed": dict(sorted(self.guessed.items())),
         }
 
 
@@ -183,7 +187,10 @@ def _episodes(
             if not done or len(rec.actions) != len(e.steps) + 1:
                 out.append((i, r, None, "step limit"))  # cut off before its answer
                 continue
-            if e.score.hard_fail is not None or e.score.task_score < MIN_TASK_SCORE:
+            final = rec.actions[-1]
+            guess = isinstance(final, Answer) and final.guess
+            low = e.score.task_score < MIN_TASK_SCORE and not guess
+            if e.score.hard_fail is not None or low:
                 out.append((i, r, None, "low score"))
                 continue
             ex = episode_example(
@@ -197,7 +204,7 @@ def _episodes(
             if leaks(ex, r.spec, VOCAB, image_texts(ex, r.spec, resolver)):
                 out.append((i, r, None, "leak"))
                 continue
-            out.append((i, r, ex, ""))
+            out.append((i, r, ex, "guess" if guess else ""))
     return out
 
 
@@ -243,6 +250,8 @@ def build(
             report.kept[fam] += 1
             if not all(m.train for m in ex.messages):
                 report.slipped[fam] += 1
+            if why == "guess":
+                report.guessed[fam] += 1
     return examples, report
 
 

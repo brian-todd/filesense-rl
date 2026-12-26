@@ -178,6 +178,18 @@ w_f = 0.3.
   sandbox), and options nothing passed. Earlier plans are in git history.
 - **First Hub release** (2026-12-26): the 2026-12-25 GRPO adapter, public, PolyForm
   Noncommercial: `brian-todd/filesense-qwen3.5-0.8b-lora`.
+- **K by content** (2026-12-26): in 28% of K tasks no word of the request is in the file's
+  path; the oracle had no episode for them, so SFT never showed one (both looping K eval
+  episodes were such tasks). Now it searches, then peeks the files whose names say nothing in
+  the order a person would check them (Downloads, Desktop, Documents, then the rest; never by
+  the key), and answers the file its content shows, or else a best guess at a folder for half
+  credit (`Answer.guess`). On seed 0's 700 K tasks: 116 found, 77 guesses (40 in the right
+  folder); every K task now has an episode. Guesses are kept whatever they score: filtering
+  them by score would keep only the lucky ones and teach where the key is.
+- **End stuck episodes** (2026-12-26): once a peek is refused for the spent budget, or the
+  same call is made 3 times in a row (`env.agent.stuck`, `REPEATS`), the episode stops and
+  the next turn must answer; the last result says so (`OUT_OF_CALLS`), the same in SFT
+  examples and at eval. Looping episodes took ~75% of tool-episode eval time.
 - **Stop replies at the end of the turn** (2026-12-26): Qwen3.5 ships no generation_config.json,
   so its model declares only `<|endoftext|>`, and eval's `generate` ran past `<|im_end|>` into
   turns the model invented, to max_new_tokens. Parsing already cut replies at `<|im_end|>`
@@ -231,10 +243,9 @@ SFT data never shows the budget running out.
 
 ## Roadmap
 
-- **Looping tool episodes:** a few K and M episodes repeat one call, or keep peeking past the
-  budget, until the 40-call limit, and never answer. Options: end an episode early on a repeated
-  call or an exhausted budget (the `OUT_OF_CALLS` message), and SFT examples where the budget
-  runs out and the model answers with its best guess. `causal_conv1d` isn't installed, so Qwen3.5's linear-attention layers decode with a slow
+- **Rebuild the SFT data (v5) and retrain SFT** for the stuck rule and K by content; drop the
+  unused schema fields first, since the eval sets get regenerated anyway.
+- `causal_conv1d` isn't installed, so Qwen3.5's linear-attention layers decode with a slow
   reference implementation (a new dependency: needs approval).
 - **Tool-episode GRPO (G–M)** through `ToolEnv`. Revisit step costs first: on M the oracle gains
   +0.30 task score over doing nothing, but its calls and peeks cost ~0.2.

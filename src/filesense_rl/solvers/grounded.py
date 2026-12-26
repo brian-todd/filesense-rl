@@ -27,11 +27,18 @@ at, but they claim only what the episode shows:
 one: its first peek is first made wrongly (two paths at once, or a file's name without
 its folder), the environment's error comes back, and the next call is the right peek.
 
+When no word of K's request is in its file's path, the search finds nothing that helps,
+so the episode peeks the files whose names don't say what they are, in the order a person
+would check them (`_nameless`: Downloads, Desktop, Documents, then the rest), and answers
+the file whose content is it. If the budget or those files run out first, it answers a
+best guess at the folder (`Answer.guess`, for half credit; it may be wrong). The order
+and the guess depend only on the listing, never on the key.
+
 Peeks stay within the read budget (cheapest evidence first). Each step carries a short
 templated rationale (`ToolCall.why`); `VOCAB` holds the templates' own words for the
 leak check. `grounded_policy` returns None when the key can't be reached with evidence
-at all (K's file is past the peek budget, L's key is ambiguous or its event type
-unshown, M has nothing to move).
+at all (K's file is past the peek budget or another file's name matches the request, L's
+key is ambiguous or its event type unshown, M has nothing to move).
 """
 
 from __future__ import annotations
@@ -101,6 +108,15 @@ PEEK_FOUND_ANY = (
 PEEK_MATCHES = "Several file names match the request, so I'll peek to tell them apart."
 PEEK_SEARCH_NEXT = "Not {name}; I'll try the next one."
 FOUND = "{name} is the one, going by its content."
+# K with no word of the request in its file's path (`_by_content`).
+PEEK_NAMELESS = (
+    "No file name matches the request, so I'll peek at the files whose names don't say "
+    "what they are."
+)
+LAST_PEEK = "Not {name}, and that was my last peek."
+NONE_LEFT = "Not {name}, and no other file's name leaves it open."
+ALL_NAMED = "No file name matches the request, and every file's name says what it is."
+BEST_FOLDER = "My best guess is {folder}, for half credit."
 PEEK_WHAT = "{name}'s name doesn't say what it is; I'll peek at it."
 FOLDER_IS = "Going by its files' names, dates, and content, that's what {folder} holds."
 PEEK_EVENT = "{name} has no clear tie to an event in its name or date; I'll peek at it."
@@ -117,7 +133,7 @@ FIX_BARE_NAME = "No such file: paths start from the home folder, so it needs its
 VOCAB: tuple[str, ...] = (
     NAME_SAYS, PEEK_TYPE, CONTENT_SAYS, PEEK_TIE, TIED, PEEK_NEWEST, PEEK_NEXT, FINISHED,
     PEEK_PERSONAL, PERSONAL_FILES, NAME_MATCHES, SEARCH, PEEK_FOUND, PEEK_FOUND_ANY, PEEK_MATCHES,
-    PEEK_SEARCH_NEXT, FOUND,
+    PEEK_SEARCH_NEXT, FOUND, PEEK_NAMELESS, LAST_PEEK, NONE_LEFT, ALL_NAMED, BEST_FOLDER,
     PEEK_WHAT, FOLDER_IS, PEEK_EVENT, PEEK_TITLE, MAKE_FOLDERS, GATHER, RETITLE, ORGANIZED,
     FIX_TWO_PATHS, FIX_BARE_NAME,
     *CATEGORY.values(), "Other", "done", "the home folder",
@@ -129,6 +145,8 @@ VOCAB: tuple[str, ...] = (
 )  # fmt: skip
 
 SEARCH_MAX = 40  # paths a K search may print, folders included
+DOC_EXTS = (".pdf", ".docx", ".doc", ".txt", ".md", ".xlsx", ".pptx")  # what K asks for
+LOOK_FIRST = ("Downloads", "Desktop", "Documents")  # where files with no real name land
 ANSWER_CONFIDENCE = 0.9  # a type read from a name alone (names can mislead)
 
 
@@ -269,14 +287,15 @@ def _sensitive(c: _Ctx) -> Policy | None:
     return staged(calls, lambda _: [Answer(answer, PERSONAL_FILES)])
 
 
-def _search_word(c: _Ctx, target: str) -> str | None:
+def _search_word(c: _Ctx, target: str | None) -> str | None:
     """The request's word to search for: one that `target`'s path contains (its name or a
-    folder's), matching the fewest paths, and at most SEARCH_MAX of them."""
+    folder's; any word if `target` is None), matching the fewest paths, and at most
+    SEARCH_MAX of them."""
     ask = c.r.task.instruction.split('"', 2)[1].lower()
     paths = [f.path.lower() for f in c.r.spec.files] + [d.path.lower() for d in c.r.spec.dirs]
     best: tuple[int, int, str] | None = None
     for w in set(re.findall(r"[a-z0-9]+", ask)):
-        if len(w) < 3 or w not in target.lower():
+        if len(w) < 3 or (target is not None and w not in target.lower()):
             continue
         hits = sum(w in p for p in paths)  # what `find . -ipath '*w*'` prints
         if hits <= SEARCH_MAX and (best is None or (hits, -len(w), w) < best):
@@ -294,12 +313,12 @@ def _find(c: _Ctx) -> Policy | None:
     target = p.answer[0]
     if not c.peekable(target):
         return None
-    word = _search_word(c, target)
-    if word is None:
-        return None
-    search = ToolCall("find", [".", "-ipath", f"*{word}*"], _fill(SEARCH, word=word))
     ask = words(c.r.task.instruction.split('"', 2)[1])
     named = sorted(f.path for f in c.r.spec.files if f" {ask} " in f" {words(f.path)} ")
+    word = _search_word(c, target)
+    if word is None:
+        return None if named else _by_content(c, target)
+    search = ToolCall("find", [".", "-ipath", f"*{word}*"], _fill(SEARCH, word=word))
     if named == [target]:
         matched = _fill(NAME_MATCHES, name=_name(target))
         return staged([search], lambda _: [Answer(f"{target}\n", matched)])
@@ -328,6 +347,66 @@ def _find(c: _Ctx) -> Policy | None:
 
     found = _fill(FOUND, name=_name(target))
     return staged([search, *_peeks(order, why)], lambda _: [Answer(f"{target}\n", found)])
+
+
+def _nameless(c: _Ctx) -> list[str]:
+    """Documents whose names don't say what they are, in the order a person would check
+    them: Downloads, Desktop, Documents, then the rest, by path within each."""
+
+    def rank(path: str) -> tuple[int, str]:
+        top = path.split("/", 1)[0]
+        return (LOOK_FIRST.index(top) if top in LOOK_FIRST else len(LOOK_FIRST), path)
+
+    return sorted(
+        (
+            f.path
+            for f in c.r.spec.files
+            if posixpath.splitext(f.path)[1].lower() in DOC_EXTS
+            and guess_type(f.path) is None
+            and c.peekable(f.path)
+        ),
+        key=rank,
+    )
+
+
+def _busiest(c: _Ctx) -> str:
+    """The folder most files land in: the fullest of LOOK_FIRST, else of the top folders."""
+    tops = [f.path.split("/", 1)[0] for f in c.r.spec.files if "/" in f.path]
+    first = [t for t in LOOK_FIRST if t in tops]
+    return max(first or sorted(set(tops)), key=tops.count)
+
+
+def _by_content(c: _Ctx, target: str) -> Policy | None:
+    """K when no word of the request is in its file's path: the search (which can't find
+    it), then peeks of the files whose names say nothing, up to the budget; the file whose
+    content is it, or else a best guess at a folder (the next unchecked file's, or the
+    fullest)."""
+    word = _search_word(c, None)
+    if word is None:
+        return None
+    search = ToolCall("find", [".", "-ipath", f"*{word}*"], _fill(SEARCH, word=word))
+    pool = _nameless(c)
+    order = pool[:READ_BUDGET]
+    if target in order:
+        order = order[: order.index(target) + 1]
+
+    def why(i: int, _f: str) -> str:
+        return PEEK_NAMELESS if i == 0 else _fill(PEEK_SEARCH_NEXT, name=_name(order[i - 1]))
+
+    calls = [search, *_peeks(order, why)]
+    if target in order:
+        found = _fill(FOUND, name=_name(target))
+        return staged(calls, lambda _: [Answer(f"{target}\n", found)])
+    rest = pool[len(order) :]
+    folder = posixpath.dirname(rest[0]) if rest else _busiest(c)
+    if not folder:
+        return None  # the next file sits at the top: no folder to name
+    if not order:
+        said = ALL_NAMED
+    else:
+        said = _fill(LAST_PEEK if rest else NONE_LEFT, name=_name(order[-1]))
+    guess = f"{said} {_fill(BEST_FOLDER, folder=_folder(folder))}"
+    return staged(calls, lambda _: [Answer(f"{folder}\n", guess, guess=True)])
 
 
 L_PEEKS = 3  # files whose type the name hides, peeked to back up the folder's types

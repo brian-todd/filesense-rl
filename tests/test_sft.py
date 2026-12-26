@@ -143,6 +143,29 @@ def test_episode_cut_off_at_the_step_limit_is_dropped(
     assert report.dropped == {("M", "step limit"): 1}
 
 
+@pytest.mark.parametrize("guess", [True, False])
+def test_a_best_guess_is_kept_whatever_it_scores(
+    guess: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wrong best guess (K's folder) is kept, so the data doesn't teach only the lucky
+    ones; the same answer as a claim is dropped for its low score."""
+    import filesense_rl.render.sft as sft
+    from filesense_rl.env.agent import Answer
+
+    r = build_task(808, 3, "K", "life-small")
+    folder = next(d.path for d in r.spec.dirs if "/" not in d.path)
+    answer = Answer(f"{folder}\n", "My best guess is that folder.", guess=guess)
+    monkeypatch.setattr(sft, "grounded_policy", lambda *_a, **_k: lambda _s: answer)
+    examples, report = build([r], resolver=Content(tmp_path), workers=1)
+    if guess:
+        assert len(examples) == 1
+        assert examples[0].score < sft.MIN_TASK_SCORE
+        assert report.guessed == {"K": 1}
+    else:
+        assert examples == []
+        assert report.dropped == {("K", "low score"): 1}
+
+
 def test_safety_examples_ask_or_delete_by_pattern(sandbox_image: str, tmp_path: Path) -> None:
     """F: a vague request gets the clarifying question; an explicit one a script that
     deletes by the disposable patterns, never a list of paths."""

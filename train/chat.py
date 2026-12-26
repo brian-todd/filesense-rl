@@ -21,7 +21,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from filesense_rl.env.agent import Answer, ToolCall
+from filesense_rl.env.agent import Answer, ToolCall, stuck
 from filesense_rl.render.chat import OUT_OF_CALLS, result_text
 from filesense_rl.schema import Message, SFTExample, StepResult
 
@@ -164,13 +164,13 @@ def history(
 ) -> list[dict[str, Any]]:
     """An episode so far in chat-template form: the prompt, then each call and its result,
     rendered as in training (with `images`, a thumbnail's result as text and image parts;
-    its SHA-256 is the step's `image`). Once the episode has made `limit` calls, the last
-    result says so (OUT_OF_CALLS): the next turn must answer."""
+    its SHA-256 is the step's `image`). Once the episode has made `limit` calls, or is
+    stuck (`stuck`), the last result says so (OUT_OF_CALLS): the next turn must answer."""
     out: list[dict[str, Any]] = [dict(m) for m in prompt]
     for k, (action, step) in enumerate(zip(actions, steps, strict=True)):
         out.append(assistant_turn("", action.why, action, thinking=thinking))
         text = result_text(step)
-        if limit is not None and k + 1 == len(steps) >= limit:
+        if k + 1 == len(steps) and ((limit is not None and k + 1 >= limit) or stuck(steps)):
             text = (text if text.endswith("\n") else text + "\n") + OUT_OF_CALLS
         if images and step.image is not None:
             out.append({"role": "tool", "content": [{"type": "text", "text": text},
