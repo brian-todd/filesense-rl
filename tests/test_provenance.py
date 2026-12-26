@@ -9,7 +9,16 @@ from filesense_rl import provenance
 
 
 def git(repo: Path, *args: str) -> str:
-    cmd = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]
+    # A throwaway repo: never sign (a global commit.gpgsign would prompt for a passphrase).
+    ident = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    ]
+    cmd = ["git", "-C", str(repo), *ident, *args]
     return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
 
 
