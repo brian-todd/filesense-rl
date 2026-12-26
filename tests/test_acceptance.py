@@ -232,11 +232,11 @@ def test_content_matches_type_for_every_source(photo_root: Path) -> None:
     assert real > 1_000
 
 
-@pytest.mark.parametrize("render", ["text", "image"])
-@pytest.mark.parametrize("mode", ["none", "sample", "full"])
+@pytest.mark.parametrize("render", ["text", "choice"])
+@pytest.mark.parametrize("mode", ["none", "sample"])
 def test_peek_honors_read_mode_budget_and_writes_lazily(
-    mode: Literal["none", "sample", "full"],
-    render: Literal["text", "image"],
+    mode: Literal["none", "sample"],
+    render: Literal["text", "choice"],
     photo_root: Path,
     sandbox_image: str,
     tmp_path: Path,
@@ -249,15 +249,14 @@ def test_peek_honors_read_mode_budget_and_writes_lazily(
     cfg = EnvConfig(read_mode=mode, read_budget=3, peek_render=render)
     with DockerSandbox(spec, cfg, image=sandbox_image) as sb:
         env = ToolEnv(sb, resolver=Content(photo_root), thumbs=store)
-        steps = [env.call("peek", [f.path]) for f in docs + pics]
+        flag = ["--image"] if render == "choice" else []
+        steps = [env.call("peek", [*flag, f.path]) for f in docs + pics]
     peeked = [s for s in steps if s.peeked]
     if mode == "none":
         assert all(s.refused == "peek is disabled (read_mode: none)" for s in steps)
-    elif mode == "sample":
+    else:
         assert len(peeked) == 3
         assert all("read budget exhausted" in (s.refused or "") for s in steps[3:])
-    else:
-        assert len(peeked) == len(steps)
     if render == "text" or mode == "none":
         assert not store.root.exists()  # nothing drawn or stored without an image peek
         assert all(s.image is None for s in steps)

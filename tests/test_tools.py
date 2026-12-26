@@ -231,7 +231,7 @@ def test_rm_through_symlinked_dir_stays_inside(make_env) -> None:
 
 
 def test_peek_follows_identity_across_mv_and_cp(make_env) -> None:
-    env = make_env(read_mode="full")
+    env = make_env()
     assert env.call("peek", ["docs/a.txt"]).stdout == "contents of docs/a.txt\n"
     assert env.call("peek", ["link"]).stdout == "contents of docs/a.txt\n"  # follows links
     env.call("mv", ["docs/a.txt", "moved.txt"])
@@ -242,7 +242,7 @@ def test_peek_follows_identity_across_mv_and_cp(make_env) -> None:
 
 
 def test_peek_errors(make_env) -> None:
-    env = make_env(read_mode="full")
+    env = make_env()
     assert "Is a directory" in env.call("peek", ["docs"]).stderr
     assert "No such file or directory" in env.call("peek", ["nope"]).stderr
     assert "no preview available" in env.call("peek", ["many/f001.log"]).stderr
@@ -268,25 +268,9 @@ def test_read_budget_is_enforced(make_env) -> None:
     assert env.peeks_used == 2
 
 
-def test_peek_image_mode_returns_thumbnails(make_env, tmp_path: Path) -> None:
-    store = ThumbStore(tmp_path)
-    env = make_env(read_mode="full", peek_render="image", thumbs=store)
-    assert not store.root.exists()  # nothing on disk until a peek
-    step = env.call("peek", ["docs/a.txt"])
-    assert step.peeked
-    assert step.stdout == ""
-    assert step.image is not None
-    assert store.get(step.image) == page_png("docs/a.txt")
-    text_only = env.call("peek", ["has space.txt"])  # can't be drawn: falls back to text
-    assert text_only.image is None
-    assert text_only.stdout == "contents of has space.txt\n"
-    assert env.peeks_used == 2
-
-
-def test_peek_image_mode_needs_a_store(make_env) -> None:
-    for render in ("image", "choice"):
-        with pytest.raises(ValueError, match="ThumbStore"):
-            make_env(read_mode="full", peek_render=render)
+def test_peek_choice_mode_needs_a_store(make_env) -> None:
+    with pytest.raises(ValueError, match="ThumbStore"):
+        make_env(peek_render="choice")
 
 
 def test_peek_choice_mode_shows_a_thumbnail_when_asked(make_env, tmp_path: Path) -> None:
@@ -309,17 +293,12 @@ def test_peek_choice_mode_shows_a_thumbnail_when_asked(make_env, tmp_path: Path)
 
 
 def test_peek_text_mode_refuses_thumbnails(make_env) -> None:
-    env = make_env(read_mode="full")
+    env = make_env()
     step = env.call("peek", ["--image", "docs/a.txt"])
     assert step.exit_code == 2
     assert "thumbnails are off" in step.stderr
     assert not step.peeked
     assert env.peeks_used == 0
-
-
-def test_peek_image_mode_accepts_the_flag(make_env, tmp_path: Path) -> None:
-    env = make_env(read_mode="full", peek_render="image", thumbs=ThumbStore(tmp_path))
-    assert env.call("peek", ["--image", "docs/a.txt"]).image is not None
 
 
 # --------------------------------------------------------- episode limits --

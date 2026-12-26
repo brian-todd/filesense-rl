@@ -73,9 +73,7 @@ When you are finished, reply with only `done`, and no tool call.\
 def _peeks(task: Task) -> str:
     if task.read_mode == "none":
         return "Peeking is off for this task."
-    if task.read_mode == "sample":
-        return f"You may peek at {task.read_budget} files at most."
-    return "You may peek at as many files as you need."
+    return f"You may peek at {task.read_budget} files at most."
 
 
 def content_system(task: Task, max_steps: int = EnvConfig().max_steps) -> str:

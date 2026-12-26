@@ -178,6 +178,12 @@ w_f = 0.3.
   sandbox), and options nothing passed. Earlier plans are in git history.
 - **First Hub release** (2026-12-26): the 2026-12-25 GRPO adapter, public, PolyForm
   Noncommercial: `brian-todd/filesense-qwen3.5-0.8b-lora`.
+- **Drop unused schema fields** (2026-12-26, approved): `Persona.source_ref` and `os_flavor`,
+  `FileSpec.xattrs`, `Task.observation`, `read_mode: full` and `peek_render: image`; nothing
+  set or read them. Generators are now `life-5` and `template-5`: spec hashes, and so task IDs,
+  changed, but every random draw is the same, so the regenerated eval sets hold the same tasks
+  (instructions and keys) in the same order. `train.small` refuses an eval set whose manifest
+  names another generator version; the old sets are in `tasks/old-gen4/`.
 - **K by content** (2026-12-26): in 28% of K tasks no word of the request is in the file's
   path; the oracle had no episode for them, so SFT never showed one (both looping K eval
   episodes were such tasks). Now it searches, then peeks the files whose names say nothing in
@@ -243,15 +249,11 @@ SFT data never shows the budget running out.
 
 ## Roadmap
 
-- **Rebuild the SFT data (v5) and retrain SFT** for the stuck rule and K by content; drop the
-  unused schema fields first, since the eval sets get regenerated anyway.
+- **Rebuild the SFT data (v5) and retrain SFT** for the stuck rule and K by content.
 - `causal_conv1d` isn't installed, so Qwen3.5's linear-attention layers decode with a slow
   reference implementation (a new dependency: needs approval).
 - **Tool-episode GRPO (G–M)** through `ToolEnv`. Revisit step costs first: on M the oracle gains
   +0.30 task score over doing nothing, but its calls and peeks cost ~0.2.
-- **After the run, drop schema fields and options nothing uses** (needs approval; changes spec
-  hashes and task IDs, so regenerate the eval sets): `Persona.source_ref` and `os_flavor`,
-  `FileSpec.xattrs`, `Task.observation`, `read_mode: full`, `peek_render: image`.
 - **Faster eval:** batch episodes or serve the model with vLLM for large eval sets, or run evals
   on the dev machine and rent GPUs only for training.
 

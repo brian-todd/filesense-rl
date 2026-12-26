@@ -39,7 +39,7 @@ from filesense_rl.schema import (
     TreeSpec,
 )
 
-GENERATOR_VERSION = "template-4"
+GENERATOR_VERSION = "template-5"
 
 KB = 1024
 MB = 1024 * KB
@@ -622,10 +622,8 @@ def _assemble(seed: int, rng: random.Random, t: TreeBuilder) -> TreeSpec:
     persona = Persona(
         id=f"template-{seed}",
         archetype=rng.choice(("student", "developer", "photographer")),
-        source_ref=None,
         tidiness=round(rng.random(), 3),
         naming_style=t.style,
-        os_flavor="linux",
     )
     return TreeSpec(
         seed=seed,

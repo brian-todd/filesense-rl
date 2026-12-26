@@ -32,8 +32,7 @@ class Task(SpecModel):
     id: str  # "<family>.<template>.<hash>"
     family: str  # A-M (DESIGN.md, "Task families and rewards")
     instruction: str
-    observation: Literal["listing", "tools"]
-    read_mode: Literal["none", "sample", "full"]
+    read_mode: Literal["none", "sample"]
     read_budget: int
     tree_ref: str  # path or hash of the TreeSpec
     difficulty: dict[str, float]

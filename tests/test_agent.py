@@ -48,7 +48,6 @@ def task(read_mode: str = "sample", budget: int = 2) -> Task:
             "id": "G.test.0",
             "family": "G",
             "instruction": "What kind of document is Downloads/scan0042.pdf?",
-            "observation": "listing",
             "read_mode": read_mode,
             "read_budget": budget,
             "tree_ref": "x",
@@ -70,8 +69,8 @@ PEEK = ToolCall("peek", ["Downloads/scan0042.pdf"])
 
 
 def test_env_for_takes_the_tasks_read_mode() -> None:
-    cfg = env_for(task("full", 0), EnvConfig(max_steps=5))
-    assert (cfg.read_mode, cfg.read_budget, cfg.max_steps) == ("full", 0, 5)
+    cfg = env_for(task("none", 0), EnvConfig(max_steps=5))
+    assert (cfg.read_mode, cfg.read_budget, cfg.max_steps) == ("none", 0, 5)
 
 
 def test_answering_at_once_needs_no_sandbox() -> None:

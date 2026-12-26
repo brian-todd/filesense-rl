@@ -142,7 +142,7 @@ def test_drafts_and_finals_read_differently(trees: list[TreeSpec]) -> None:
 
 def test_peek_shows_synthetic_content_in_the_sandbox(sandbox_image: str, tmp_path) -> None:
     spec = life_tree(7, PRESETS["small"])
-    cfg = EnvConfig(read_mode="full", peek_render="image")
+    cfg = EnvConfig(peek_render="choice")
     store = ThumbStore(tmp_path)
     with DockerSandbox(spec, cfg, image=sandbox_image) as sb:
         env = ToolEnv(sb, resolver=Content(tmp_path / "nothing-fetched"), thumbs=store)
@@ -155,7 +155,7 @@ def test_peek_shows_synthetic_content_in_the_sandbox(sandbox_image: str, tmp_pat
         for i, f in enumerate(docs + media):
             moved = f"peeked-{i}{posixpath.splitext(f.path)[1]}"
             assert env.call("mv", [f.path, moved]).ok
-            step = env.call("peek", [moved])
+            step = env.call("peek", ["--image", moved] if f in docs else [moved])
             assert step.peeked
             want = render_text(spec, f)
             if f in docs:

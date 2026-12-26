@@ -4,9 +4,9 @@ Tools take an argv (the arguments after the tool name) and never go through a sh
 `ls`, `find`, `stat`, `du`, `mkdir`, `mv`, and `cp` are the real GNU programs, so their
 output is exactly what a user would see. `rm` moves operands into ~/.Trash. `peek` returns
 a file's content rendering, subject to `read_mode` and `read_budget`: text on stdout, or
-a thumbnail (StepResult.image, kept in a ThumbStore) for files whose source can draw one:
-always with `peek_render: image`, and when the call asks (`peek --image PATH`) with
-`peek_render: choice`. With `peek_render: text`, `--image` is an error.
+a thumbnail (StepResult.image, kept in a ThumbStore) for files whose source can draw one,
+when the call asks (`peek --image PATH`) with `peek_render: choice`. With
+`peek_render: text`, `--image` is an error.
 """
 
 from __future__ import annotations
@@ -174,10 +174,9 @@ class ToolEnv:
                 duration_s=time.monotonic() - t0,
             )
 
-        mode = self.cfg.read_mode
-        if mode == "none":
+        if self.cfg.read_mode == "none":
             return self._refused(index, "peek", args, "peek is disabled (read_mode: none)")
-        if mode == "sample" and self.peeks_used >= self.cfg.read_budget:
+        if self.peeks_used >= self.cfg.read_budget:
             why = f"{BUDGET_EXHAUSTED} ({self.peeks_used}/{self.cfg.read_budget} peeks used)"
             return self._refused(index, "peek", args, why)
         asked = bool(args) and args[0] == IMAGE_FLAG
@@ -199,14 +198,11 @@ class ToolEnv:
             return result("", f"peek: '{shown}': Is a directory\n", 1)
         file_id = info["id"]
         known = file_id is not None and file_id.isdigit() and int(file_id) < len(self.spec.files)
-        want_image = self.cfg.peek_render == "image" or asked
-        preview = (
-            self.resolver(self.spec, self.spec.files[int(file_id)], want_image) if known else None
-        )
+        preview = self.resolver(self.spec, self.spec.files[int(file_id)], asked) if known else None
         if preview is None:
             return result("", f"peek: '{shown}': no preview available\n", 1)
         self.peeks_used += 1
-        if want_image and preview.image is not None and self.thumbs is not None:
+        if asked and preview.image is not None and self.thumbs is not None:
             return result("", "", 0, peeked=True, image=self.thumbs.put(preview.image))
         text = preview.text if preview.text.endswith("\n") else preview.text + "\n"
         out, _cut = truncate(text, self.cfg.output_limit_bytes)

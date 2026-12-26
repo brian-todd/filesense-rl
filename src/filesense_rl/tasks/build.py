@@ -109,7 +109,6 @@ def build_on(spec: TreeSpec, family: str, rng: random.Random) -> TaskRecord | No
             id=f"{family}.{built.template}.{digest}",
             family=family,
             instruction=built.instruction,
-            observation="listing",
             read_mode="sample" if reads else "none",
             read_budget=READ_BUDGET if reads else 0,
             tree_ref=tree_ref,

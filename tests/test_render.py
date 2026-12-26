@@ -79,7 +79,6 @@ def test_prompt_golden(request: pytest.FixtureRequest) -> None:
         id="A.example.0",
         family="A",
         instruction="Move the installers in Downloads into a new folder, Installers.",
-        observation="listing",
         read_mode="none",
         read_budget=0,
         tree_ref="golden",
@@ -139,7 +138,6 @@ def test_content_prompt_golden(request: pytest.FixtureRequest) -> None:
             "What kind of document is Downloads/scan0042.pdf? Give a probability for each "
             "of these types, one per line (like `receipt 0.6`): receipt, invoice, letter, form."
         ),
-        observation="listing",
         read_mode="sample",
         read_budget=8,
         tree_ref="golden",
@@ -155,8 +153,6 @@ def test_content_prompt_golden(request: pytest.FixtureRequest) -> None:
     assert got == path.read_text(encoding="utf-8")
     off = content_system(task.model_copy(update={"read_mode": "none", "read_budget": 0}))
     assert "Peeking is off" in off
-    full = content_system(task.model_copy(update={"read_mode": "full"}))
-    assert "as many files as you need" in full
     assert "at most 12 tool calls" in content_system(task, max_steps=12)
 
 
@@ -167,7 +163,6 @@ def test_organize_prompt_golden(request: pytest.FixtureRequest) -> None:
         id="M.example.0",
         family="M",
         instruction=f"{ASKS[0]} {RULES}",
-        observation="listing",
         read_mode="sample",
         read_budget=8,
         tree_ref="golden",

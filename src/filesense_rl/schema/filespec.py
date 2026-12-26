@@ -56,8 +56,6 @@ class FileSpec(SpecModel):
     atime: datetime
     mode: int = 0o644
     symlink_to: str | None = None
-    # where-from URL, EXIF summary (metadata level 3)
-    xattrs: dict[str, str] = Field(default_factory=dict)
     hidden: HiddenLabels
     content: ContentPointer | None
 

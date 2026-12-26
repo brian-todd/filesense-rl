@@ -38,7 +38,7 @@ from filesense_rl.world.names import RECIPES, NameBank, clean
 from filesense_rl.world.persona import Owner, make_persona, sample_now
 from filesense_rl.world.timeline import make_timeline
 
-GENERATOR_VERSION = "life-4"
+GENERATOR_VERSION = "life-5"
 
 PRESETS: dict[str, GenConfig] = {
     "small": GenConfig(tree=TreeConfig(target_files=(30, 150), max_depth=6)),

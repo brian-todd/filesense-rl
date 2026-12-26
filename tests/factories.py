@@ -65,10 +65,8 @@ def persona() -> Persona:
     return Persona(
         id="p0",
         archetype="developer",
-        source_ref=None,
         tidiness=0.5,
         naming_style="snake",
-        os_flavor="linux",
     )
 
 

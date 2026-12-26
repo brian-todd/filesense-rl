@@ -48,7 +48,6 @@ def test_tasks_are_well_formed_and_varied(family: str) -> None:
     for r in recs:
         check_key(r.spec, r.key)
         assert r.task.family == family
-        assert r.task.observation == "listing"
         assert r.task.instruction.strip()
         assert r.task.read_mode == ("sample" if family in EPISODES else "none")
         assert r.key.allowed_roots == [] or family in (*METADATA, "M")

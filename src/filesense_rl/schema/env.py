@@ -14,11 +14,11 @@ class EnvConfig(SpecModel):
 
     max_steps: int = Field(default=40, ge=1)
     command_timeout_s: float = Field(default=10.0, gt=0)
-    read_mode: Literal["none", "sample", "full"] = "sample"  # full = no read budget
+    read_mode: Literal["none", "sample"] = "sample"  # sample = up to read_budget peeks
     read_budget: int = Field(default=8, ge=0)
-    # What a peek shows: text; a thumbnail where the file can be drawn; or text unless
-    # the call asks for a thumbnail (`peek --image PATH`).
-    peek_render: Literal["text", "image", "choice"] = "text"
+    # What a peek shows: text, or text unless the call asks for a thumbnail
+    # (`peek --image PATH`).
+    peek_render: Literal["text", "choice"] = "text"
     output_limit_bytes: int = Field(default=8192, ge=256)  # per stream, per step
     # Container limits.
     memory_mb: int = Field(default=256, ge=64)

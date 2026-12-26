@@ -26,9 +26,9 @@ def test_same_seed_same_tree() -> None:
 def test_pinned_output() -> None:
     # Bump GENERATOR_VERSION and update this hash whenever generator output changes on
     # purpose: published task sets name trees by hash.
-    assert GENERATOR_VERSION == "template-4"
+    assert GENERATOR_VERSION == "template-5"
     assert spec_hash(template_tree(0)) == (
-        "40b92978b1a5484be7134681dc716195e7c4aa5b22dd566df3b6e9d939e6a788"
+        "951a21f009df1c0e6d9118556c6283b5ca71d4824ce5414320df46a3b3faf39c"
     )
 
 

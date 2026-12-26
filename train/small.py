@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import shlex
 import shutil
 import subprocess
@@ -22,6 +23,8 @@ import time
 from pathlib import Path
 
 from filesense_rl.cli import main as filesense
+from filesense_rl.emit.life import GENERATOR_VERSION as LIFE_VERSION
+from filesense_rl.emit.template import GENERATOR_VERSION as TEMPLATE_VERSION
 
 from .results import evals, summary
 from .sft import BASE_MODEL, CHECKPOINTS, DEFAULT_DATA
@@ -99,10 +102,15 @@ def eval_sets() -> list[Path]:
     dirs = []
     for name, gen_args in EVAL_SETS.items():
         d = TASKS / name
-        if not (d / "manifest.json").exists():  # written last: the set is complete
+        manifest = d / "manifest.json"
+        if not manifest.exists():  # written last: the set is complete
             if d.exists():
                 raise SystemExit(f"{d} is an incomplete task set (a failed run?); delete it")
             assert filesense(["tasks", "gen", *gen_args, "--out", str(d)]) == 0
+        have = json.loads(manifest.read_text())["generator_version"]
+        want = LIFE_VERSION if "--trees" in gen_args else TEMPLATE_VERSION
+        if have != want:
+            raise SystemExit(f"{d} was made by {have}, not {want}: move it aside to regenerate")
         dirs.append(d)
     return dirs
 

@@ -31,10 +31,8 @@ def make_persona(
     persona = Persona(
         id=f"life-{seed}",
         archetype=archetype,
-        source_ref=None,
         tidiness=tidiness,
         naming_style=rng.choice(NAMING_STYLES),
-        os_flavor="linux",
     )
     return persona, Owner(name=names.person(), home_city=names.home_city())
 
