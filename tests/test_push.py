@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from train import push
+from train.results import evals, summary
 
 
 def fake_run(root: Path) -> Path:
@@ -22,11 +23,12 @@ def fake_run(root: Path) -> Path:
             "reward_curve": [{"step": i, "reward": i / 10} for i in range(10)]}  # fmt: skip
     (run / "sft" / "train_meta.json").write_text(json.dumps(sft))
     (run / "grpo" / "grpo_meta.json").write_text(json.dumps(grpo))
-    (run / "summary.md").write_text(
-        "# Small config\n\n## eval-id-life\n\n| family | base | sft | grpo |\n"
-    )
-    (run / "eval-base").mkdir()
-    (run / "eval-base" / "results.jsonl").write_text("{}\n" * 64)
+    for stage, n in (("eval-sft", 64), ("eval-grpo", 60)):  # GRPO's eval stopped early
+        rows = [{"set": "eval-id-life", "task_id": f"A.t.{i}", "family": "A", "task_score": 1.0}
+                for i in range(n)]  # fmt: skip
+        (run / stage).mkdir()
+        (run / stage / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (run / "summary.md").write_text(summary(evals(run)))
     return run
 
 
@@ -44,7 +46,11 @@ def test_folder_and_card(tmp_path: Path) -> None:
     assert "160 steps of 32 examples" in text
     assert "on 2 GPU(s)" in text
     assert "0.200 (first 5 steps) -> 0.700 (last 5)" in text
-    assert "64 tasks in all" in text
+    assert (
+        "eval sets, after SFT and after GRPO, compared on the 60 tasks every stage finished" in text
+    )
+    assert "- sft: not compared (not in every stage): eval-id-life: A 4." in text
+    assert text.count("compared on the 60 tasks") + text.count("Compared on the 60") == 1
     assert "### eval-id-life" in text  # summary headings one level down
     assert "# Small config" not in text
     assert '"someone/filesense-test"' in text

@@ -6,24 +6,24 @@
 On Qwen3.5-0.8B, on one small GPU or several. Eval sets are made
 with seeds of their own if they don't exist yet (`tasks gen`): in-distribution life and
 template trees, and life trees in the held-out naming style. Writes each stage's
-outputs and a summary.md comparing the three models to --out.
+outputs and a summary.md comparing the stages, on the tasks every stage finished,
+to --out.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib
-import json
 import shlex
 import shutil
 import subprocess
 import sys
 import time
-from collections import defaultdict
 from pathlib import Path
 
 from filesense_rl.cli import main as filesense
 
+from .results import evals, summary
 from .sft import BASE_MODEL, CHECKPOINTS, DEFAULT_DATA
 
 TASKS = Path("/data/projects/filesense-rl/tasks")
@@ -107,29 +107,6 @@ def eval_sets() -> list[Path]:
     return dirs
 
 
-def summary(stages: dict[str, Path]) -> str:
-    acc: dict[tuple[str, str, str], list[float]] = defaultdict(list)  # (stage, set, family)
-    for stage, d in stages.items():
-        for line in (d / "results.jsonl").read_text(encoding="utf-8").splitlines():
-            r = json.loads(line)
-            acc[(stage, r["set"], r["family"])].append(r["task_score"])
-            acc[(stage, r["set"], "all")].append(r["task_score"])
-    names = list(stages)
-    lines = ["# Small config: accuracy (mean task score) by stage", ""]
-    for s in sorted({k[1] for k in acc}):
-        lines += [f"## {s}", "", "| family | " + " | ".join(names) + " |",
-                  "| --- |" + " ---: |" * len(names)]  # fmt: skip
-        fams = [*sorted({k[2] for k in acc if k[1] == s} - {"all"}), "all"]
-        for f in fams:
-            cells = []
-            for n in names:
-                xs = acc.get((n, s, f), [])
-                cells.append(f"{sum(xs) / len(xs):.3f}" if xs else "-")
-            lines.append(f"| {f} | " + " | ".join(cells) + " |")
-        lines.append("")
-    return "\n".join(lines)
-
-
 def launch(module: str, argv: list[str], gpus: int) -> None:
     """Run `module`'s main: in this process, or with torchrun on `gpus` GPUs."""
     if not gpus:
@@ -184,8 +161,7 @@ def main(argv: list[str] | None = None) -> int:
                               *shlex.split(args.grpo_extra)], args.gpus)  # fmt: skip
     if stage("eval-grpo"):
         report("--adapter", str(out / "grpo"), "--out", str(out / "eval-grpo"))
-    evals = {"base": out / "eval-base", "sft": out / "eval-sft", "grpo": out / "eval-grpo"}
-    text = summary({k: d for k, d in evals.items() if (d / "results.jsonl").exists()})
+    text = summary(evals(out))
     (out / "summary.md").write_text(text + "\n", encoding="utf-8")
     print(text)
     print(f"done in {time.time() - t0:.0f}s: {out}")

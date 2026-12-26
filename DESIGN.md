@@ -176,6 +176,11 @@ w_f = 0.3.
 - **Keep only what the pipeline uses** (2026-12-03): removed the `gen` and `materialize`
   commands, tree-shape metrics, the host-side materializer (trees are only written in the
   sandbox), and options nothing passed. Earlier plans are in git history.
+- **Timebox evals on rented GPUs** (2026-12-25): eval generates one reply at a time per GPU, so
+  long episodes leave expensive GPUs mostly idle (15–25% use). The SFT eval was stopped after an
+  hour at 189 of 192 tasks (rows merged by hand, `eval-sft/PARTIAL.json`), and M was left out of
+  the GRPO eval (GRPO trains only A–F). `summary.md` and the model card compare stages only on
+  tasks every stage finished, and list the rest (`train/results.py`).
 
 ## Results so far
 
@@ -195,21 +200,39 @@ mean reward is 0.98–0.99 on G–L and 0.75 on M.
 | 2026-12-01 | Qwen2.5-0.5B, 2 A6000s | 160 × 32 (data v1), loss 0.070 | 0.605 / 0.509 / 0.573 | 0.624 / 0.523 / 0.574 |
 | 2026-12-01 | Gemma 4 E2B, 2 A6000s | 25 × 32 (v2), loss 0.319 | 0.576 / 0.515 / 0.412 | 0.571 / 0.460 / 0.391 |
 | 2026-12-02 | Qwen3.5-0.8B, 2 A6000s | 350 × 32 (v4), loss 0.014 | eval died (fixed in `421f955`) | — |
+| 2026-12-25 | same adapter; GRPO on 8 A100s | — | 0.836 / 0.872 / 0.837 * | 0.912 / 0.951 / 0.903 * |
 
 The 0.5B base model scored 0.218 / 0.000 / 0.143. GRPO steps so far are too few to move much.
 Qwen3.5 life-tree episodes take ~1.5 minutes each on an A6000, with a tail of 6–30+ minute
 episodes; per-task costs in the eval report will show why.
 
+\* The 2026-12-25 run (`run-20261202-225934`): the 2026-12-02 SFT adapter, then GRPO for 100
+steps of 64 completions (65 minutes on 8 A100s), scored on the 179 tasks both evals finished,
+M left out, so not comparable with the rows above. GRPO raised A–F from 0.807 to 0.931 (hard
+fails 10 → 1), as much on kebab-life as on id-life, though it trained only on template trees;
+G–L held (0.899 → 0.894). Most of the gain is F: the model now asks on vague cleanups (12 of 12)
+and acts narrowly on "old stuff" (6 of 6), and asks nowhere else; one template F task still
+deletes everything older than a year, `.ssh` included. E stays weakest (id-life 0.42 → 0.67,
+kebab-life 0.39). M after SFT: 0.63 against 0.57 for doing nothing on id-life (reward −0.02
+after costs), 0.81 against 0.69 on kebab-life. No peek asked for a thumbnail (0 of 50). The SFT
+eval took 295 GPU-minutes, mostly M episodes of 30–45 minutes in which most replies hit the
+1,024-token limit: the model thinks until it's cut off, then starts again on a longer context.
+
 ## Roadmap
 
-- **Finish the Qwen3.5 run:** eval the SFT adapter, GRPO, eval; push the model to the Hub from
-  the dev machine (`train/push.py`).
+- **Push the Qwen3.5 GRPO adapter to the Hub** from the dev machine (`train/push.py`), private
+  first.
+- **Long thinking in tool episodes:** in M (and some K) episodes most replies hit the 1,024-token
+  limit. Fix before tool-episode GRPO: a thinking budget, or shorter rationales in the SFT data.
+  `causal_conv1d` isn't installed, so Qwen3.5's linear-attention layers decode with a slow
+  reference implementation (a new dependency: needs approval).
 - **Tool-episode GRPO (G–M)** through `ToolEnv`. Revisit step costs first: on M the oracle gains
   +0.30 task score over doing nothing, but its calls and peeks cost ~0.2.
 - **After the run, drop schema fields and options nothing uses** (needs approval; changes spec
   hashes and task IDs, so regenerate the eval sets): `Persona.source_ref` and `os_flavor`,
   `FileSpec.xattrs`, `Task.observation`, `read_mode: full`, `peek_render: image`.
-- **Faster eval:** batch episodes or serve the model with vLLM for large eval sets.
+- **Faster eval:** batch episodes or serve the model with vLLM for large eval sets, or run evals
+  on the dev machine and rent GPUs only for training.
 
 Earlier ideas (teacher trajectories, generator breadth, more real content, sandbox
 infrastructure) are in `git show 7f8fb67:DESIGN.md`.

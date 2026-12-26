@@ -18,6 +18,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from .results import common, evals
+
 ADAPTER = ("adapter_config.json", "adapter_model.safetensors")
 EXTRA = ("chat_template.jinja", "tokenizer.json", "tokenizer_config.json")
 LICENSES = {
@@ -63,18 +65,31 @@ def _json(path: Path) -> dict[str, Any]:
 
 
 def _results(run: Path) -> str:
-    """summary.md's tables, its headings one level down."""
+    """summary.md's tables and notes, its headings one level down."""
     path = run / "summary.md"
     if not path.exists():
         return "No eval summary in this run.\n"
     lines = path.read_text(encoding="utf-8").splitlines()
-    body = [("#" + ln if ln.startswith("## ") else ln) for ln in lines if not ln.startswith("# ")]
+    keep = [ln for ln in lines if not ln.startswith(("# ", "Compared on the "))]  # the card says it
+    body = [("#" + ln if ln.startswith("## ") else ln) for ln in keep]
     return "\n".join(body).strip() + "\n"
 
 
-def _eval_tasks(run: Path) -> int:
-    path = run / "eval-base" / "results.jsonl"
-    return len(path.read_text(encoding="utf-8").splitlines()) if path.exists() else 0
+STAGE_NAMES = {"base": "the base model", "sft": "after SFT", "grpo": "after GRPO"}
+
+
+def _compared(run: Path) -> str:
+    """Which stages the results compare, and on how many tasks."""
+    stages = evals(run)
+    if not stages:
+        return "No evals in this run."
+    names = [STAGE_NAMES[s] for s in stages]
+    which = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return (
+        f"Accuracy is the mean task score (0 to 1) per family on held-aside eval sets, "
+        f"{which}, compared on the {len(common(stages))} tasks every stage finished (the "
+        "notes list any left out). The sets are small, so per-family numbers are noisy."
+    )
 
 
 def card(run: Path, stage: str, repo: str, license_key: str) -> str:
@@ -135,9 +150,7 @@ and is evaluated separately (the `eval-kebab-*` set).
 
 ## Results
 
-Accuracy is the mean task score (0 to 1) per family on held-aside eval sets, for the base
-model, after SFT, and after GRPO. The sets are small ({_eval_tasks(run)} tasks in all), so
-per-family numbers are noisy.
+{_compared(run)}
 
 {_results(run)}
 ## Use
