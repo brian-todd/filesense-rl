@@ -10,6 +10,7 @@ from filesense_rl.content.resolve import Content
 from filesense_rl.content.thumbnail import ThumbStore
 from filesense_rl.render.leak import leaks
 from filesense_rl.render.sft import build, image_mode, image_texts, load, save, slip_kind
+from filesense_rl.schema import RewardConfig
 from filesense_rl.solvers.grounded import VOCAB
 from filesense_rl.tasks.build import FAMILIES, METADATA, build_task
 
@@ -66,7 +67,9 @@ def test_examples_pass_the_filters(built) -> None:
     for e in examples:
         r = by_id[e.task_id]
         assert e.family == r.task.family
-        assert e.score > 0  # no hard fail (the build kept task scores >= MIN_TASK_SCORE)
+        # No hard fail: one scores -1 (RewardConfig.data_loss). A kept example can still be
+        # below 0: a wrong best guess after 8 peeks costs about 0.2 in calls and peeks.
+        assert e.score > RewardConfig().data_loss + 0.5, (e.task_id, e.score)
         vocab = VOCAB if e.tools else ()
         assert leaks(e, r.spec, vocab, image_texts(e, r.spec, resolver)) == []
     shot = [e for e in examples if not e.tools]
