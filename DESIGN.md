@@ -178,6 +178,12 @@ w_f = 0.3.
   sandbox), and options nothing passed. Earlier plans are in git history.
 - **First Hub release** (2026-12-26): the 2026-12-25 GRPO adapter, public, PolyForm
   Noncommercial: `brian-todd/filesense-qwen3.5-0.8b-lora`.
+- **Compare with Claude** (2026-12-27, approved): `eval.claude` runs a Claude model (default
+  Sonnet 5.6, effort medium) through `evaluate` in place of our Generator, on the same tasks,
+  prompts, tool-result text, sandbox and verifier. Tool calls use the API's tool use, one per
+  turn, so Qwen's text format isn't what's measured; peeks show text, as in our eval. The
+  `anthropic` package is in an optional `claude` group (not in CI or on Lambda); it is the
+  only network use besides installing packages. usage.json records tokens and list-price cost.
 - **Drop unused schema fields** (2026-12-26, approved): `Persona.source_ref` and `os_flavor`,
   `FileSpec.xattrs`, `Task.observation`, `read_mode: full` and `peek_render: image`; nothing
   set or read them. Generators are now `life-5` and `template-5`: spec hashes, and so task IDs,

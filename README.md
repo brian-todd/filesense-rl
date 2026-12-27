@@ -93,6 +93,15 @@ uv run python -m train.small --eval-limit 13           # base eval, SFT, eval, G
 uv run python -m train.push --run <run> --repo <user>/<name>   # Hub folder + model card; --push uploads
 ```
 
+For a reference point, `eval.claude` runs a Claude model through the same eval (same
+tasks, prompts, sandbox and verifier; the API's own tool use). It needs the optional `claude`
+group and `ANTHROPIC_API_KEY`, and it is the only script that uses the network:
+
+```sh
+uv sync --inexact --group claude
+uv run python -m eval.claude --tasks <task set> ... --limit 26   # claude-sonnet-5-6, effort medium
+```
+
 On several GPUs, start SFT or GRPO with `torchrun` (part of torch), one process per GPU;
 `--out` is then required. A step covers `--grad-accum` x GPUs examples (SFT) or prompt
 groups (GRPO), so lower `--grad-accum` to keep the same batch:

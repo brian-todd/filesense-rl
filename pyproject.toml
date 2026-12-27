@@ -45,6 +45,9 @@ markers = ["slow: long-running acceptance runs; excluded by default, run with -m
 python-version = "3.15"
 
 [dependency-groups]
+claude = [
+    "anthropic>=2.25.0",
+]
 dev = [
     "hypothesis>=6.170.23",
     "pytest>=9.2.0",

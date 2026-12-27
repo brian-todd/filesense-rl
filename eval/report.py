@@ -31,6 +31,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
+from typing import Any, Protocol
 
 from filesense_rl.content.resolve import Content
 from filesense_rl.env.agent import AgentEpisode, Answer, Recorder, ToolCall, run_agent
@@ -87,8 +88,18 @@ def bucket(peeks: int) -> str:
     return f">{PEEK_BUCKETS[-1][1]}"
 
 
+class Model(Protocol):
+    """What `evaluate` needs from a model: our Generator, or eval/claude.py's Claude."""
+
+    vision: Any  # a vision model's thumbnails, or None (peeks show text)
+
+    def counts(self) -> tuple[int, int, int]: ...
+    def one_shot(self, prompt: list[dict[str, str]]) -> str: ...
+    def policy(self, prompt: list[dict[str, str]], tools: Any, max_steps: int) -> Any: ...
+
+
 def evaluate(
-    gen: Generator,
+    gen: Model,
     task_dir: Path,
     limit: int | None,
     workers: int,
@@ -97,18 +108,20 @@ def evaluate(
     families: set[str] | None = None,
     transcripts: bool = False,
     sink: Callable[[dict], None] | None = None,
+    queue: Any = None,
 ) -> list[dict]:
     """This process's part of a task set. Processes take tasks from a shared queue as
-    they free up, tool episodes (the long ones) first. `sink` gets each row as it is
-    scored. Each row has its cost: seconds, replies, tokens generated, and replies cut
-    off at the token limit."""
+    they free up, tool episodes (the long ones) first; `queue` (anything with `take()`)
+    replaces the processes' queue, e.g. to share a set among threads. `sink` gets each
+    row as it is scored. Each row has its cost: seconds, replies, tokens generated, and
+    replies cut off at the token limit."""
     d = d or Dist()
     records = load_task_set(task_dir)
     if families:
         records = [r for r in records if r.task.family in families]
     records = records[:limit]
     order = sorted(range(len(records)), key=lambda i: records[i].task.family not in EPISODES)
-    queue = Queue(d, f"eval/{task_dir}")
+    queue = queue or Queue(d, f"eval/{task_dir}")
     image = ensure_image()
     resolver = Content()
     vision = gen.vision  # a vision model chooses text or a thumbnail per peek
@@ -150,7 +163,7 @@ def evaluate(
     return rows
 
 
-def _cost(gen: Generator, before: tuple[int, int, int], t: float) -> dict:
+def _cost(gen: Model, before: tuple[int, int, int], t: float) -> dict:
     """What a task cost since `before` (gen.counts()) and time `t`: generation time
     (and, for episodes, the tool calls)."""
     replies, tokens, capped = (a - b for a, b in zip(gen.counts(), before, strict=True))
